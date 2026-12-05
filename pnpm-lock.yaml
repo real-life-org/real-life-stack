@@ -216,7 +216,7 @@ importers:
     dependencies:
       '@capacitor/android':
         specifier: ^8.3.5
-        version: 8.3.5(@capacitor/core@8.3.5)
+        version: 8.4.3(@capacitor/core@8.3.5)
       '@capacitor/core':
         specifier: ^8.3.5
         version: 8.3.5
@@ -930,10 +930,10 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@capacitor/android@8.3.5':
-    resolution: {integrity: sha512-OvqNG8kTgLxttWszpTt9M2JzrbWLdSWu4JtasLivvtZMFF8cgbOVU073ub3fbP4SY6ZSsBTFQfnwhtGPufNGYA==}
+  '@capacitor/android@8.4.3':
+    resolution: {integrity: sha512-VICd1+E2u5uPvCb5hseoZr84u7/wi334BqayKyXvSLeqURn/iw7nCFEWK29RQNW2rxiW5l1vTVHQ2K6tAJkpTQ==}
     peerDependencies:
-      '@capacitor/core': ^8.3.0
+      '@capacitor/core': ^8.4.0
 
   '@capacitor/cli@8.3.5':
     resolution: {integrity: sha512-/HW9Q16oos0v4VjEwLVXOPfiIiO20guh8wPe1zzxhoTZ6Vor8iAAJN1CEUK4lU7C4ZtoygoY1GiK+iILW0q3vg==}
@@ -4351,8 +4351,8 @@ packages:
     resolution: {integrity: sha512-FJhYRoDaiatfEkUK8HKlicmu/3SGFD51q3itKDGoSTysQJBnfOcxU5GxnhE1E6soB76MbT0MBtnKJuXyAx+96Q==}
     engines: {node: '>=6'}
 
-  get-tsconfig@4.14.3:
-    resolution: {integrity: sha512-++QEw4DIY7WGoukz+/+A/8dGYPT9l9yIadnmSgZ8Rjr3YVSVDipQSO9CdnJo9ePqFqUUqh+wk9uIaoiAwsiPkA==}
+  get-tsconfig@4.14.6:
+    resolution: {integrity: sha512-rAoS+bjL3OtXp9TsB5FQZc3qPh01/82Ymqn1/VQUvtp5f+rKIfxyKLm9ZcT5/lj5j1VAndqJUzMdxjjXe7GC+A==}
 
   get-tsconfig@5.0.0-beta.4:
     resolution: {integrity: sha512-7nF7C9fIPFEMHgEMEfgIlO9wDdZ8CyHw27rWciFZfHvHDReIiPhsYuzPRXsfvBCqFy1l8RRyyWV7QLM+ZhUJsQ==}
@@ -6833,7 +6833,7 @@ snapshots:
   '@bruits/satteri-win32-x64-msvc@0.10.5':
     optional: true
 
-  '@capacitor/android@8.3.5(@capacitor/core@8.3.5)':
+  '@capacitor/android@8.4.3(@capacitor/core@8.3.5)':
     dependencies:
       '@capacitor/core': 8.3.5
 
@@ -10045,7 +10045,7 @@ snapshots:
 
   get-nonce@1.0.1: {}
 
-  get-tsconfig@4.14.3:
+  get-tsconfig@4.14.6:
     dependencies:
       resolve-pkg-maps: 1.0.0
     optional: true
@@ -11959,7 +11959,7 @@ snapshots:
   tsx@4.21.0:
     dependencies:
       esbuild: 0.27.7
-      get-tsconfig: 4.14.3
+      get-tsconfig: 4.14.6
     optionalDependencies:
       fsevents: 2.3.3
     optional: true
