@@ -222,7 +222,7 @@ importers:
         version: 8.3.5
       '@capacitor/ios':
         specifier: ^8.3.5
-        version: 8.3.5(@capacitor/core@8.3.5)
+        version: 8.4.3(@capacitor/core@8.3.5)
       '@capawesome/capacitor-live-update':
         specifier: ^8.2.1
         version: 8.2.1(@capacitor/core@8.3.5)
@@ -943,10 +943,10 @@ packages:
   '@capacitor/core@8.3.5':
     resolution: {integrity: sha512-xT1kSPh2vciiB5rCKfh6Ye1yzCu8yTOfbh1gXkiwyuaWzzjIGBBBGuYTEwk+jq8qKC1WcMzj2wdWMzwc2n4AiQ==}
 
-  '@capacitor/ios@8.3.5':
-    resolution: {integrity: sha512-6MOdZN3U6LAm6OIC23gcf8Nagydnv1/X0PI0HnlIVvLpLfqC+uHdX8lBVugW8B3XlESZwlmtTlCXcjW44goF9A==}
+  '@capacitor/ios@8.4.3':
+    resolution: {integrity: sha512-ziFt4WskFjUFgwCcudhxklcCFMCPNTUk1yVuwutw6xxCvUZzmiOJjVLjDrZ+3A1G02nV+oizUiGPff97htPRIg==}
     peerDependencies:
-      '@capacitor/core': ^8.3.0
+      '@capacitor/core': ^8.4.0
 
   '@capawesome/capacitor-live-update@8.2.1':
     resolution: {integrity: sha512-oQYBXl75mvFboWfqOBXC7Z5T5PmevTQzv5YqTr2n21Q43+SakLKuyQT3N8vvb4sERsPxi8zzjslocHb6b328bg==}
@@ -4351,8 +4351,8 @@ packages:
     resolution: {integrity: sha512-FJhYRoDaiatfEkUK8HKlicmu/3SGFD51q3itKDGoSTysQJBnfOcxU5GxnhE1E6soB76MbT0MBtnKJuXyAx+96Q==}
     engines: {node: '>=6'}
 
-  get-tsconfig@4.14.3:
-    resolution: {integrity: sha512-++QEw4DIY7WGoukz+/+A/8dGYPT9l9yIadnmSgZ8Rjr3YVSVDipQSO9CdnJo9ePqFqUUqh+wk9uIaoiAwsiPkA==}
+  get-tsconfig@4.14.6:
+    resolution: {integrity: sha512-rAoS+bjL3OtXp9TsB5FQZc3qPh01/82Ymqn1/VQUvtp5f+rKIfxyKLm9ZcT5/lj5j1VAndqJUzMdxjjXe7GC+A==}
 
   get-tsconfig@5.0.0-beta.4:
     resolution: {integrity: sha512-7nF7C9fIPFEMHgEMEfgIlO9wDdZ8CyHw27rWciFZfHvHDReIiPhsYuzPRXsfvBCqFy1l8RRyyWV7QLM+ZhUJsQ==}
@@ -6863,7 +6863,7 @@ snapshots:
     dependencies:
       tslib: 2.9.1
 
-  '@capacitor/ios@8.3.5(@capacitor/core@8.3.5)':
+  '@capacitor/ios@8.4.3(@capacitor/core@8.3.5)':
     dependencies:
       '@capacitor/core': 8.3.5
 
@@ -10045,7 +10045,7 @@ snapshots:
 
   get-nonce@1.0.1: {}
 
-  get-tsconfig@4.14.3:
+  get-tsconfig@4.14.6:
     dependencies:
       resolve-pkg-maps: 1.0.0
     optional: true
@@ -11959,7 +11959,7 @@ snapshots:
   tsx@4.21.0:
     dependencies:
       esbuild: 0.27.7
-      get-tsconfig: 4.14.3
+      get-tsconfig: 4.14.6
     optionalDependencies:
       fsevents: 2.3.3
     optional: true
