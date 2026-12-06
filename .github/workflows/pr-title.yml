@@ -15,19 +15,21 @@ name: PR-Titel
 # `pull_request`, nicht `pull_request_target`: GitHub sperrt
 # `pull_request_target` auf oeffentlichen Repos seit Dezember 2026 per
 # Voreinstellung (der Lauf endete ab dem 03.12. bei jedem PR mit
-# startup_failure, der Pflicht-Check fehlte, jeder PR war blockiert). Die
-# Gruende, die einmal fuer `pull_request_target` sprachen, tragen nicht mehr:
+# startup_failure, der Pflicht-Check fehlte, jeder PR war blockiert), und fuer
+# eine Pruefung ohne Secrets empfiehlt GitHub `pull_request`.
 #
-# 1. WEGEDITIEREN: "Conventional Commit" ist im Ruleset ein Pflicht-Check.
-#    Wer die Datei im eigenen PR loescht, bekommt den Check nie gemeldet und
-#    bleibt blockiert; umgehen laesst er sich so nicht.
-# 2. BESTANDS-PRs: `pull_request` liest die Datei aus dem Merge-Commit mit
-#    master. Ein offener PR bekommt sie mit seinem naechsten Update (Push,
-#    Titelaenderung, erneut oeffnen).
+# Was das fuer die Garantie heisst: bei `pull_request` kommt diese Datei aus
+# dem PR (Merge-Commit mit master). Ein PR, der sie aendert, prueft sich mit
+# seiner eigenen Fassung. Loeschen hilft nicht (der Pflicht-Check kaeme nie),
+# aendern schon. Dass ein gruener "Conventional Commit" die Regel von master
+# bestaetigt, haengt deshalb an der Freigabe: Aenderungen unter .github/ sind
+# in CODEOWNERS den rls-maintainers zugeordnet; verbindlich ist das erst, wenn
+# das master-Ruleset "Require review from Code Owners" verlangt.
 #
 # Es gibt keinen `checkout`, es wird kein PR-Code ausgefuehrt, und
 # `permissions` ist auf `contents: read` reduziert. Gelesen wird
-# ausschliesslich der Titel aus dem Event.
+# ausschliesslich der Titel aus dem Event. Offene PRs bekommen die Datei mit
+# ihrem naechsten Update (Push, Titelaenderung, erneut oeffnen).
 on:
   pull_request:
     types: [opened, edited, reopened, synchronize]
