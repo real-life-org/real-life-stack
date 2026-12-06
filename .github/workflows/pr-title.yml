@@ -23,8 +23,8 @@ name: PR-Titel
 # seiner eigenen Fassung. Loeschen hilft nicht (der Pflicht-Check kaeme nie),
 # aendern schon. Dass ein gruener "Conventional Commit" die Regel von master
 # bestaetigt, haengt deshalb an der Freigabe: Aenderungen unter .github/ sind
-# in CODEOWNERS den rls-maintainers zugeordnet; verbindlich ist das erst, wenn
-# das master-Ruleset "Require review from Code Owners" verlangt.
+# in CODEOWNERS den rls-maintainers zugeordnet, und das master-Ruleset verlangt
+# die Freigabe der Code-Owner ("Require review from Code Owners").
 #
 # Es gibt keinen `checkout`, es wird kein PR-Code ausgefuehrt, und
 # `permissions` ist auf `contents: read` reduziert. Gelesen wird
