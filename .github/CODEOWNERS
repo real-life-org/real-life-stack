@@ -7,3 +7,6 @@
 /packages/mock-connector/    @real-life-org/rls-maintainers
 /packages/supabase-connector/ @real-life-org/rls-maintainers
 /packages/wot-connector/     @real-life-org/rls-maintainers
+
+# CI and this file: what a required check confirms is decided here
+/.github/                    @real-life-org/rls-maintainers
