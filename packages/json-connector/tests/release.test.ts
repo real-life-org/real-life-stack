@@ -1,0 +1,81 @@
+import { afterEach, describe, expect, it, vi } from "vitest"
+import type { Item, ItemFilter } from "@real-life/data-interface"
+
+// Count how often the connector evaluates a filter: the measurable trace of
+// an observable it still keeps up to date.
+vi.mock("@real-life/data-interface", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@real-life/data-interface")>()
+  return { ...original, matchesFilter: vi.fn(original.matchesFilter) }
+})
+
+const { matchesFilter } = await import("@real-life/data-interface")
+const { JsonConnector } = await import("../src/json-connector")
+const { FakeHttp, json, settle } = await import("./fake-http")
+
+const URL_A = "/data/a.json"
+const PROBE = "probe-user"
+
+function doc(ids: string[]) {
+  const items: Item[] = ids.map((id) => ({ id, type: "note", createdAt: "2026-11-19T00:00:00Z", createdBy: PROBE, data: {} }))
+  return { format: "rls-items/1", items }
+}
+
+function probeEvaluations(): number {
+  return vi.mocked(matchesFilter).mock.calls.filter(([, filter]) => (filter as ItemFilter).createdBy === PROBE).length
+}
+
+let connector: InstanceType<typeof JsonConnector> | undefined
+afterEach(async () => {
+  await connector?.dispose()
+})
+
+describe("observers that unsubscribe are released (changing map boxes)", () => {
+  it("a released observable is no longer kept up to date, and is current again on its next read or subscription", async () => {
+    const http = new FakeHttp()
+    connector = new JsonConnector({ sources: [{ id: "a", url: URL_A }], fetch: http.fetch })
+    await connector.init()
+    http.reply(URL_A, json(doc(["one"])))
+    await settle()
+
+    const box = connector.observe({ createdBy: PROBE })
+    const seen: number[] = []
+    const stop = box.subscribe((value) => seen.push(value.length))
+
+    let done = connector.refresh()
+    http.reply(URL_A, json(doc(["one", "two"])))
+    await done
+    await settle()
+    expect(seen).toEqual([2])
+
+    stop()
+    const before = probeEvaluations()
+    done = connector.refresh()
+    http.reply(URL_A, json(doc(["one", "two", "three"])))
+    await done
+    await settle()
+    expect(probeEvaluations()).toBe(before)
+    expect(seen).toEqual([2])
+
+    expect(box.current.map((i) => i.id)).toEqual(["one", "two", "three"])
+    box.subscribe((value) => seen.push(value.length))
+    done = connector.refresh()
+    http.reply(URL_A, json(doc(["four"])))
+    await done
+    await settle()
+    expect(seen).toEqual([2, 1])
+  })
+
+  it("a subscription taken after the state moved on is told about the change", async () => {
+    const http = new FakeHttp()
+    connector = new JsonConnector({ sources: [{ id: "a", url: URL_A }], fetch: http.fetch })
+    await connector.init()
+    const box = connector.observe({ createdBy: PROBE })
+    expect(box.current).toEqual([])
+    http.reply(URL_A, json(doc(["one"])))
+    await settle()
+    const seen: number[] = []
+    box.subscribe((value) => seen.push(value.length))
+    await settle()
+    expect(seen).toEqual([1])
+  })
+})
