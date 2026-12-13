@@ -36,13 +36,21 @@ interface Prepared {
   checked: CheckedDocument
   /** Canonical JSON of every item, by id: equal content keeps the object. */
   keys: Map<string, string>
+  /** Canonical JSON of every user, by id: the same user in two sources must agree. */
+  userKeys: Map<string, string>
 }
 
 /** The state of one source: checked, frozen, ready to show. */
 interface Held {
+  prepared: Prepared
   items: Item[]
-  keys: Map<string, string>
   users: User[]
+}
+
+/** Another source's state that holds an id a document brings. */
+interface Conflict {
+  other: Runtime
+  id: string
 }
 
 type Outcome =
@@ -50,9 +58,14 @@ type Outcome =
   | { kind: "error"; error: SourceError }
 
 interface Runtime {
+  /** Place in the configuration: decides collisions on first load. */
+  readonly index: number
   readonly id: string
   readonly url: string
+  readonly transform: ((raw: unknown) => unknown) | undefined
   held: Held | null
+  /** A newer checked document that was rejected for a collision; applies once the conflict is gone. */
+  candidate: Prepared | null
   /** Number of the newest attempt; only its answer may change anything. */
   attempt: number
   inflight: { attempt: number; controller: AbortController; done: Promise<void> } | null
@@ -94,12 +107,14 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     const injected = options.fetch
     if (injected !== undefined && typeof injected !== "function") throw new TypeError("fetch is not a function")
     this.#fetch = injected ?? ((input, init) => globalThis.fetch(input, init))
-    this.#sources = sources.map((source) => {
+    this.#sources = sources.map((source, index) => {
       let settleFirst = () => {}
       const firstAttempt = new Promise<void>((resolve) => { settleFirst = resolve })
       return {
         ...source,
+        index,
         held: null,
+        candidate: null,
         attempt: 0,
         inflight: null,
         firstSettled: false,
@@ -237,10 +252,18 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     } catch (cause) {
       return failure("parse", `response is not JSON: ${describe(cause)}`)
     }
+    if (source.transform) {
+      try {
+        raw = source.transform(raw)
+      } catch (cause) {
+        return failure("transform", `transform failed: ${describe(cause)}`)
+      }
+    }
     const checked = validateDocument(raw)
     if (!checked.ok) return { kind: "error", error: checked.error }
     const keys = new Map(checked.document.items.map((item) => [item.id, canonicalJson(item)]))
-    return { kind: "document", prepared: { checked: checked.document, keys } }
+    const userKeys = new Map(checked.document.users.map((user) => [user.id, canonicalJson(user)]))
+    return { kind: "document", prepared: { checked: checked.document, keys, userKeys } }
   }
 
   /**
@@ -250,13 +273,8 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
   #commit(source: Runtime, attempt: number, outcome: Outcome): void {
     if (this.#disposed || source.inflight?.attempt !== attempt) return
     source.inflight = null
-    if (outcome.kind === "document") {
-      source.held = this.#hold(source, outcome.prepared)
-      this.#setStatus(source, { id: source.id, state: "ok", lastGoodAt: new Date().toISOString() })
-      this.#rebuild()
-    } else {
-      this.#fail(source, outcome.error)
-    }
+    if (outcome.kind === "document") this.#offer(source, outcome.prepared, !source.firstSettled)
+    else this.#fail(source, outcome.error)
     if (!source.firstSettled) {
       source.firstSettled = true
       source.settleFirst()
@@ -264,16 +282,79 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     this.#changed()
   }
 
-  /** Frozen items with `_source`; an item with unchanged content keeps its object. */
-  #hold(source: Runtime, prepared: Prepared): Held {
-    const previous = source.held
+  /**
+   * The collision rule (spec 13): a document that brings an id another
+   * source holds is rejected as a whole and waits as the candidate of its
+   * source, which keeps its last state. Only on its first attempt does a
+   * source earlier in the configuration win against later ones, so the
+   * first load gives the same picture in every arrival order. After every
+   * change the waiting candidates are tried again, in configuration order.
+   */
+  #offer(source: Runtime, prepared: Prepared, firstAttempt: boolean): void {
+    const conflicts = this.#conflicts(source, prepared)
+    if (conflicts.length === 0) {
+      this.#apply(source, prepared)
+    } else if (firstAttempt && conflicts.every((c) => c.other.index > source.index)) {
+      for (const { other } of conflicts) {
+        if (!other.held) continue
+        other.candidate ??= other.held.prepared
+        other.held = null
+      }
+      this.#apply(source, prepared)
+    } else {
+      source.candidate = prepared
+    }
+    for (let applied = true; applied;) {
+      applied = false
+      for (const waiting of this.#sources) {
+        if (waiting.candidate && this.#conflicts(waiting, waiting.candidate).length === 0) {
+          this.#apply(waiting, waiting.candidate)
+          applied = true
+        }
+      }
+    }
+    for (const waiting of this.#sources) {
+      if (!waiting.candidate) continue
+      const [first] = this.#conflicts(waiting, waiting.candidate)
+      this.#fail(waiting, {
+        kind: "collision",
+        message: `id ${first.id} is held by source ${first.other.id}`,
+        itemId: first.id,
+        otherSource: first.other.id,
+      })
+    }
+    this.#rebuild()
+  }
+
+  /** The held states of other sources that share an item id, or a user id with other content. */
+  #conflicts(source: Runtime, prepared: Prepared): Conflict[] {
+    const conflicts: Conflict[] = []
+    for (const id of prepared.keys.keys()) {
+      for (const other of this.#sources) {
+        if (other !== source && other.held?.prepared.keys.has(id)) conflicts.push({ other, id })
+      }
+    }
+    for (const [id, key] of prepared.userKeys) {
+      for (const other of this.#sources) {
+        const otherKey = other === source ? undefined : other.held?.prepared.userKeys.get(id)
+        if (otherKey !== undefined && otherKey !== key) conflicts.push({ other, id })
+      }
+    }
+    return conflicts
+  }
+
+  /** Makes a document the state of its source: frozen items with `_source`, unchanged items keep their object. */
+  #apply(source: Runtime, prepared: Prepared): void {
+    const previous = new Map((source.held?.items ?? []).map((item) => [item.id, item]))
+    const previousKeys = source.held?.prepared.keys
     const items = prepared.checked.items.map((item) => {
-      const key = prepared.keys.get(item.id)
-      const old = previous?.items.find((o) => o.id === item.id)
-      if (old && previous?.keys.get(item.id) === key) return old
+      const old = previous.get(item.id)
+      if (old && previousKeys?.get(item.id) === prepared.keys.get(item.id)) return old
       return deepFreeze(canonicalItem({ ...item, _source: source.id }))
     })
-    return { items, keys: prepared.keys, users: prepared.checked.users.map((u) => deepFreeze({ ...u })) }
+    source.held = { prepared, items, users: prepared.checked.users.map((user) => deepFreeze({ ...user })) }
+    source.candidate = null
+    this.#setStatus(source, { id: source.id, state: "ok", lastGoodAt: new Date().toISOString() })
   }
 
   #fail(source: Runtime, error: SourceError): void {
@@ -413,7 +494,14 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
 
 // --- Configuration ---
 
-function readSources(value: unknown): { id: string; url: string }[] {
+interface SourceConfig {
+  id: string
+  url: string
+  transform: ((raw: unknown) => unknown) | undefined
+}
+
+/** Reads the configuration once; the connector keeps its own copy. */
+function readSources(value: unknown): SourceConfig[] {
   if (!Array.isArray(value) || value.length === 0) throw new TypeError("sources must be a non-empty list")
   const ids = new Set<string>()
   return value.map((source: unknown, index) => {
@@ -424,7 +512,9 @@ function readSources(value: unknown): { id: string; url: string }[] {
     ids.add(id)
     if (typeof url !== "string" || url === "") throw new TypeError(`sources[${index}].url must be a non-empty string`)
     if (transform !== undefined && typeof transform !== "function") throw new TypeError(`sources[${index}].transform is not a function`)
-    return { id, url }
+    // Called on the object it came with, read once.
+    const bound = transform === undefined ? undefined : (transform as (raw: unknown) => unknown).bind(source)
+    return { id, url, transform: bound }
   })
 }
 
