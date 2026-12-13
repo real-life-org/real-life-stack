@@ -17,13 +17,16 @@ describeDataInterfaceContract("JsonConnector", {
     const fetch = async () => new Response(JSON.stringify({ format: "rls-items/1", items: document.items }), { status: 200 })
     const connector = new JsonConnector({ sources: [{ id: "contract", url: "/contract/items.json" }], fetch })
     served.set(connector, document)
+    // Started, not waited for: the observables of a case start unloaded, so
+    // the cases on the end of the first read check something here.
     await connector.init()
-    await connector.getItems()
     // A reader has no session; the suite needs an author id.
     return { connector, currentUserId: "user-contract", dispose: () => connector.dispose() }
   },
   async seedStampedItems({ connector }, items) {
     const json = connector as JsonConnector
+    // The first answer was the empty document; plant after it, then load again.
+    await json.getItems()
     served.get(json)!.items = items
     await json.refresh()
     const [status] = json.observeSourceStatus().current
