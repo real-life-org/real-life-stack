@@ -191,6 +191,17 @@ beforeAll(async () => {
       harness.slots[index] = { deps, value: callback }
       return callback
     },
+    // Wie React: abonniert je `subscribe`-Funktion einmal und liest den
+    // Stand ueber `getSnapshot`; neue Renders treiben hier die Schleifen.
+    useSyncExternalStore: <T>(subscribe: (onChange: () => void) => () => void, getSnapshot: () => T) => {
+      const index = harness.hookIndex++
+      const previous = harness.slots[index]
+      if (!previous || !sameDeps(previous.deps, [subscribe])) {
+        previous?.cleanup?.()
+        harness.slots[index] = { deps: [subscribe], cleanup: subscribe(() => {}) }
+      }
+      return getSnapshot()
+    },
     useState: <T>(initial: T) => {
       const index = harness.hookIndex++
       const slot = harness.slots[index] ?? (harness.slots[index] = { value: typeof initial === "function" ? (initial as () => T)() : initial })

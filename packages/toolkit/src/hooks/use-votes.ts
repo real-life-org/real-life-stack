@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, startTransition } from "react"
-import type { ClaimVerdict, DataInterface, Item, RelationRecord, VoteRecord, VoteValue } from "@real-life/data-interface"
+import type { ClaimVerdict, DataInterface, Item, RelationRecord, User, VoteRecord, VoteValue } from "@real-life/data-interface"
 import {
   VOTE_PREDICATE,
   partitionVotesByContent,
@@ -52,12 +52,23 @@ const NO_VOTE_USERS: VoteUser[] = []
  * @see spec docs/spec/08-relation-records.md
  */
 export function useVerifiedRelationRecords(records: RelationRecord[]): RelationRecord[] {
+  return useRecordVerification(records).verified
+}
+
+/**
+ * Wie {@link useVerifiedRelationRecords}, dazu `pending`: Die Urteile fuer
+ * GENAU diesen Stand (`records`) und diesen Connector stehen noch aus. Die
+ * Pruefung haengt am stabilen Stand — ohne neuen Stand der Quelle laeuft sie
+ * nicht erneut; ein Ergebnis fuer einen anderen Stand macht `pending` nicht
+ * falsch.
+ */
+function useRecordVerification(records: RelationRecord[]): { verified: RelationRecord[]; pending: boolean } {
   const connector = useConnector()
   const canVerify = hasClaimVerification(connector)
   // Verdicts are bound to the CONNECTOR INSTANCE (verification epoch): a
   // connector switch must not let the previous instance's verdicts count
   // for even one frame — the pair is read synchronously below.
-  const [state, setState] = useState<{ source: DataInterface | null; verdicts: ReadonlyMap<string, ClaimVerdict> }>({ source: null, verdicts: EMPTY_VERDICTS })
+  const [state, setState] = useState<{ source: DataInterface | null; records: RelationRecord[] | null; verdicts: ReadonlyMap<string, ClaimVerdict> }>({ source: null, records: null, verdicts: EMPTY_VERDICTS })
 
   useEffect(() => {
     if (!canVerify || records.length === 0) return
@@ -76,13 +87,13 @@ export function useVerifiedRelationRecords(records: RelationRecord[]): RelationR
         }
         entries.push([key, verdict])
       }
-      if (!cancelled) startTransition(() => setState({ source: connector, verdicts: new Map(entries) }))
+      if (!cancelled) startTransition(() => setState({ source: connector, records, verdicts: new Map(entries) }))
     })()
     return () => { cancelled = true }
   }, [connector, canVerify, records])
 
-  return useMemo(() => {
-    if (!canVerify) return []
+  const verified = useMemo(() => {
+    if (!canVerify) return NO_RECORDS
     // Epoch check: verdicts from a different connector instance are void.
     const verdicts = state.source === connector ? state.verdicts : EMPTY_VERDICTS
     return records.filter((record) => {
@@ -92,18 +103,15 @@ export function useVerifiedRelationRecords(records: RelationRecord[]): RelationR
       return verdict === "valid" || verdict === "trusted"
     })
   }, [canVerify, connector, records, state])
+  const pending = canVerify && records.length > 0 && (state.source !== connector || state.records !== records)
+  return { verified, pending }
 }
 
 /** The statement item, reactive — its wording decides which votes count. */
 function useStatement(statementId: string): Item | null {
   const connector = useConnector()
   const observable = useMemo(() => connector.observeItem(statementId), [connector, statementId])
-  const [statement, setStatement] = useState<Item | null>(observable.current)
-  useEffect(() => {
-    setStatement(observable.current)
-    return observable.subscribe((next) => startTransition(() => setStatement(next)))
-  }, [observable])
-  return statement
+  return useObservableSnapshot<Item | null>(observable, null).data
 }
 
 /**
@@ -189,18 +197,18 @@ export function useVotes(statementId: string): UseVotesResult {
   // neue Quelle; ohne Faehigkeit sofort leer und nicht ladend.
   const { data: records, isLoading: recordsLoading } = useObservableSnapshot(recordsObservable, NO_RECORDS)
 
-  const [currentUserId, setCurrentUserId] = useState<string | undefined>(undefined)
-  useEffect(() => {
-    if (!isAuthenticatable(connector)) return
-    const observable = connector.observeCurrentUser()
-    setCurrentUserId(observable.current?.id)
-    return observable.subscribe((user) => setCurrentUserId(user?.id))
-  }, [connector])
+  // Der angemeldete Mensch ueber denselben Helfer: Beim Connectorwechsel gilt
+  // schon im ersten Commit der neue (ohne Anmeldung: niemand).
+  const userObservable = useMemo(() => (isAuthenticatable(connector) ? connector.observeCurrentUser() : null), [connector])
+  const currentUserId = useObservableSnapshot<User | null>(userObservable, null).data?.id
 
   // Votes are identity-bound and transparent — never written as "anonymous".
   // Without Authenticatable there is no identity, hence no voting.
   const canWrite = hasRelationRecordWriter(connector)
-  const verifiedRecords = useVerifiedRelationRecords(records)
+  // Die eigene Stimme ist erst bekannt, wenn auch die Urteile fuer diesen
+  // Stand vorliegen — bis dahin „laedt" (sonst saehe ein Knopf neutral aus
+  // und ein Klick zoege eine bestehende Stimme zurueck).
+  const { verified: verifiedRecords, pending: verifying } = useRecordVerification(records)
   const { contentHash, counted: votes, notCounted } = useVotesForWording(statementId, verifiedRecords)
   // Voting needs a COUNTING wording: the verified content hash of a statement
   // with a positive verdict — never a hash computed from unverified content.
@@ -320,7 +328,7 @@ export function useVotes(statementId: string): UseVotesResult {
 
   // Aus `loaded` des Observables (Spec 02, Observable, Regel 4); ohne
   // RelationRecordCapable gibt es nichts zu laden.
-  return { data: summary, vote, isLoading: recordsLoading, canVote }
+  return { data: summary, vote, isLoading: recordsLoading || verifying, canVote }
 }
 
 /** Voter entry for the transparent voter list — votes are transparent by design. */

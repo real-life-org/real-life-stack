@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import type { Item } from "@real-life/data-interface"
+import type { Item, User } from "@real-life/data-interface"
 import { isWritable, hasRelations, hasUserLookup, isAuthenticatable, deriveContext } from "@real-life/data-interface"
 import { useConnector } from "./connector-context"
 import { useObservableSnapshot } from "./use-observable-snapshot"
@@ -73,13 +73,10 @@ export function useReactions(itemId: string): UseReactionsResult {
     [relatedReactions, standings],
   )
 
-  const [currentUserId, setCurrentUserId] = useState<string | undefined>(undefined)
-  useEffect(() => {
-    if (!isAuthenticatable(connector)) return
-    const observable = connector.observeCurrentUser()
-    setCurrentUserId(observable.current?.id)
-    return observable.subscribe((user) => setCurrentUserId(user?.id))
-  }, [connector])
+  // Der angemeldete Mensch ueber denselben Helfer: Beim Connectorwechsel gilt
+  // schon im ersten Commit der neue (ohne Anmeldung: niemand).
+  const userObservable = useMemo(() => (isAuthenticatable(connector) ? connector.observeCurrentUser() : null), [connector])
+  const currentUserId = useObservableSnapshot<User | null>(userObservable, null).data?.id
 
   const canWrite = isWritable(connector)
   // Authenticatable connectors additionally need a logged-in user — reactions
@@ -90,7 +87,11 @@ export function useReactions(itemId: string): UseReactionsResult {
   // dropped as soon as the related-items observable reflects the write.
   // `writtenId`: the reaction item the write produced — the overlay is bound
   // to exactly that item, so a final negative verdict on it withdraws it.
-  const [pending, setPending] = useState<{ emoji: string | null; writtenId?: string } | null>(null)
+  // Der Eintrag gehoert zu seiner Anfrage (Connector und Item): Nach einem
+  // Wechsel gilt er nirgends, auch das spaete Schreibergebnis nicht.
+  const anfrage = useMemo(() => ({ connector, itemId }), [connector, itemId])
+  const [rawPending, setPending] = useState<{ anfrage: typeof anfrage; emoji: string | null; writtenId?: string } | null>(null)
+  const pending = rawPending !== null && rawPending.anfrage === anfrage && canRelate ? rawPending : null
 
   const myReactionItem = useMemo(
     () => (currentUserId ? reactionItems.find((r) => r.createdBy === currentUserId) : undefined),
@@ -105,9 +106,9 @@ export function useReactions(itemId: string): UseReactionsResult {
   const writtenRejected = pending?.writtenId !== undefined && standings.get(pending.writtenId) === "invalid"
 
   useEffect(() => {
-    if (!pending) return
-    if ((pending.emoji ?? undefined) === persistedMyReaction || writtenRejected) setPending(null)
-  }, [pending, persistedMyReaction, writtenRejected])
+    if (!rawPending) return
+    if (!pending || (pending.emoji ?? undefined) === persistedMyReaction || writtenRejected) setPending(null)
+  }, [rawPending, pending, persistedMyReaction, writtenRejected])
 
   const reactions: AggregatedReaction[] = useMemo(() => {
     const byEmoji = new Map<string, string[]>()
@@ -147,7 +148,7 @@ export function useReactions(itemId: string): UseReactionsResult {
     const writableConnector = connector
     const requestId = ++latestRef.current
     const isSameEmoji = myReaction === emoji
-    setPending({ emoji: isSameEmoji ? null : emoji })
+    setPending({ anfrage, emoji: isSameEmoji ? null : emoji })
 
     try {
       const existingReactions = await writableConnector.getRelatedItems(itemId, "reactsTo", { direction: "to" })
@@ -157,7 +158,7 @@ export function useReactions(itemId: string): UseReactionsResult {
       if (userId === undefined && isAuthenticatable(connector)) {
         userId = (await connector.getCurrentUser())?.id
         if (userId === undefined) {
-          if (latestRef.current === requestId) setPending(null)
+          if (latestRef.current === requestId) setPending((current) => (current?.anfrage === anfrage ? null : current))
           return
         }
       }
@@ -179,13 +180,13 @@ export function useReactions(itemId: string): UseReactionsResult {
           relations: [{ predicate: "reactsTo", target: `item:${itemId}` }],
         })
         if (latestRef.current === requestId) {
-          setPending((current) => (current && current.emoji === emoji ? { ...current, writtenId: written.id } : current))
+          setPending((current) => (current && current.anfrage === anfrage && current.emoji === emoji ? { ...current, writtenId: written.id } : current))
         }
       }
     } catch {
-      if (latestRef.current === requestId) setPending(null)
+      if (latestRef.current === requestId) setPending((current) => (current?.anfrage === anfrage ? null : current))
     }
-  }, [connector, itemId, myReaction, currentUserId])
+  }, [connector, itemId, anfrage, myReaction, currentUserId])
 
   const react = useCallback((emoji: string) => {
     const next = chainRef.current.then(() => performReact(emoji))
