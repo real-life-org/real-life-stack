@@ -11,6 +11,8 @@ export interface Reply {
   headers?: Record<string, string>
   /** Deliver the body in pieces of this many bytes. */
   chunkBytes?: number
+  /** After the bytes, let reading the body fail with this value. */
+  failWith?: { value: unknown }
 }
 
 export interface RecordedRequest {
@@ -71,6 +73,24 @@ export class FakeHttp {
     else pending.resolve(toResponse(answer))
   }
 
+  /** Let `fetch` reject with any value, also one that is not an Error. */
+  rejectTo(request: RecordedRequest, value: unknown): void {
+    const index = this.#pending.findIndex((p) => p.request === request)
+    if (index < 0) throw new Error(`request to ${request.url} is not open`)
+    const [pending] = this.#pending.splice(index, 1)
+    pending.request.answered = true
+    pending.reject(value)
+  }
+
+  /** Let `fetch` resolve with any value in place of a Response. */
+  resolveTo(request: RecordedRequest, value: unknown): void {
+    const index = this.#pending.findIndex((p) => p.request === request)
+    if (index < 0) throw new Error(`request to ${request.url} is not open`)
+    const [pending] = this.#pending.splice(index, 1)
+    pending.request.answered = true
+    pending.resolve(value as Response)
+  }
+
   #oldest(url: string): RecordedRequest {
     const pending = this.#pending.find((p) => p.request.url === url)
     if (!pending) throw new Error(`no open request to ${url}`)
@@ -93,7 +113,8 @@ function toResponse(reply: Reply): Response {
       start(controller) {
         const step = chunk ?? Math.max(bytes.byteLength, 1)
         for (let at = 0; at < bytes.byteLength; at += step) controller.enqueue(bytes.slice(at, at + step))
-        controller.close()
+        if (reply.failWith) controller.error(reply.failWith.value)
+        else controller.close()
       },
     })
   return new Response(stream, { status, headers: reply.headers })

@@ -250,8 +250,16 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     source.inflight = inflight
     inflight.done = (async () => {
       let conditional = true
-      // A 304 for a state that is no longer held asks once more, without validators.
-      while (this.#commit(source, await this.#fetchDocument(source, inflight.controller, conditional)) === "reload") {
+      for (;;) {
+        // Every way out of a request, also a rejection nobody foresaw, ends in #commit.
+        let outcome: Outcome
+        try {
+          outcome = await this.#fetchDocument(source, inflight.controller, conditional)
+        } catch (cause) {
+          outcome = failure("network", `request failed: ${describe(cause)}`)
+        }
+        // A 304 for a state that is no longer held asks once more, without validators.
+        if (this.#commit(source, outcome) !== "reload") break
         inflight.controller = new AbortController()
         conditional = false
       }
@@ -752,8 +760,13 @@ function abortMessage(reason: unknown, timeoutMs: number): string {
   return reason instanceof DOMException && reason.name === "TimeoutError" ? `no answer within ${timeoutMs} ms` : "request aborted"
 }
 
+/** A message for any thrown value; never throws itself, whatever was thrown. */
 function describe(cause: unknown): string {
-  return cause instanceof Error ? cause.message : String(cause)
+  try {
+    return cause instanceof Error ? String(cause.message) : String(cause)
+  } catch {
+    return "a value that cannot be shown"
+  }
 }
 
 // --- Values ---

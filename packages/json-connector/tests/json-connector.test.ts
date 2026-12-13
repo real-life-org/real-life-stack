@@ -327,6 +327,55 @@ describe("errors keep the last good state and name the cause", () => {
   })
 })
 
+describe("whatever is thrown, the attempt ends (review #664)", () => {
+  const hostile: [string, () => unknown][] = [
+    ["an object without prototype", () => Object.create(null)],
+    ["a symbol", () => Symbol("thrown")],
+    ["undefined", () => undefined],
+    ["an object whose toString throws", () => ({ toString() { throw new Error("no") } })],
+    ["an Error whose message getter throws", () => Object.defineProperty(new Error(), "message", { get() { throw new Error("no") } })],
+    ["a proxy that throws on every trap", () => new Proxy({}, {
+      get() { throw new Error("get") },
+      getPrototypeOf() { throw new Error("proto") },
+      has() { throw new Error("has") },
+      ownKeys() { throw new Error("keys") },
+      getOwnPropertyDescriptor() { throw new Error("descriptor") },
+    })],
+  ]
+  const places: [string, string, (value: unknown) => void][] = [
+    ["fetch", "network", (value) => http.rejectTo(http.requestsTo(URL_A, true)[0], value)],
+    ["reading the body", "network", (value) => http.reply(URL_A, { status: 200, body: "{", failWith: { value } })],
+    ["transform", "transform", () => http.reply(URL_A, json({ any: 1 }))],
+    // An injected fetch may resolve with something that only looks like a Response.
+    ["the response object", "network", (value) => http.resolveTo(http.requestsTo(URL_A, true)[0], { get status(): number { throw value } })],
+  ]
+
+  for (const [placeName, kind, deliver] of places) {
+    it.each(hostile)(`${placeName} throws %s`, async (_name, make) => {
+      const value = make()
+      connector = new JsonConnector({
+        sources: [{ id: "a", url: URL_A, transform: placeName === "transform" ? () => { throw value } : undefined }],
+        fetch: http.fetch,
+      })
+      await connector.init()
+      const all = connector.observe({})
+      const first = connector.getItems()
+      deliver(value)
+      await expect(first).resolves.toEqual([])
+      await settle()
+      expect(all.loaded).toBe(true)
+      expect(connector.observeSourceStatus().current[0]).toMatchObject({ state: "failed", error: { kind } })
+      expect(typeof connector.observeSourceStatus().current[0].error?.message).toBe("string")
+      // The next attempt is a new one and can succeed.
+      const again = connector.refresh()
+      if (placeName === "transform") http.reply(URL_A, json({ any: 2 }))
+      else http.reply(URL_A, json(doc([item("one")])))
+      await expect(again).resolves.toBeUndefined()
+      expect(http.requestsTo(URL_A)).toHaveLength(2)
+    })
+  }
+})
+
 describe("status", () => {
   it("goes from loading to ok", async () => {
     connect()
