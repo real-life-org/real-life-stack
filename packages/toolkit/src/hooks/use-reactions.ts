@@ -90,7 +90,10 @@ export function useReactions(itemId: string): UseReactionsResult {
   // to exactly that item, so a final negative verdict on it withdraws it.
   // Der Eintrag gehoert zu seiner Anfrage (Connector und Item): Nach einem
   // Wechsel gilt er nirgends, auch das spaete Schreibergebnis nicht.
-  const anfrage = useRequestKey(connector, itemId)
+  // Die eigene Reaktion gehoert dem Menschen, der geklickt hat: Die Nutzer-ID
+  // ist Teil des Schluessels (Connector, Item, Nutzer). Nach einem
+  // Nutzerwechsel gilt der Eintrag nicht mehr, auch nicht fuer spaete Setzer.
+  const anfrage = useRequestKey(connector, itemId, currentUserId)
   const [bound, setBound] = useRequestState<{ emoji: string | null; writtenId?: string } | null>(anfrage)
   const rawPending = bound ?? null
   const pending = rawPending !== null && canRelate ? rawPending : null
@@ -168,12 +171,17 @@ export function useReactions(itemId: string): UseReactionsResult {
       const existingMine = userId ? existingReactions.find((r) => r.createdBy === userId) : undefined
       if (latestRef.current !== requestId) return
 
+      // Geschrieben wird nur unter der Anmeldung, unter der geklickt wurde:
+      // Hat sich inzwischen ein anderer Mensch angemeldet, wird verworfen.
+      const nochDerselbe = async () => !isAuthenticatable(connector) || (await connector.getCurrentUser())?.id === userId
       if (existingMine) {
+        if (!(await nochDerselbe())) return
         await writableConnector.deleteItem(existingMine.id)
         if (latestRef.current !== requestId) return
       }
 
       if (!isSameEmoji) {
+        if (!(await nochDerselbe())) return
         const data = { emoji }
         const written = await writableConnector.createItem({
           type: "reaction",

@@ -236,6 +236,14 @@ beforeAll(async () => {
       const cleanup = effect()
       harness.slots[index] = { deps, ...(typeof cleanup === "function" ? { cleanup } : {}) }
     },
+    useLayoutEffect: (effect: () => void | (() => void), deps: readonly unknown[]) => {
+      const index = harness.hookIndex++
+      const previous = harness.slots[index]
+      if (previous && sameDeps(previous.deps, deps)) return
+      previous?.cleanup?.()
+      const cleanup = effect()
+      harness.slots[index] = { deps, ...(typeof cleanup === "function" ? { cleanup } : {}) }
+    },
   }))
   vi.doMock("../src/hooks/connector-context", () => ({
     useConnector: () => harness.connector,

@@ -181,7 +181,14 @@ function useWording(anfrage: object, statementId: string): { statement: Item | n
     if (statement === null || contentKey === null) return
     let cancelled = false
     ;(async () => {
-      const hash = await itemContentHash(statement)
+      // Ein Fehler ist eine abgeschlossene Berechnung ohne verwendbaren Hash:
+      // Das Laden endet, es zaehlt nichts, Stimmabgabe ist nicht moeglich.
+      let hash: string | null
+      try {
+        hash = await itemContentHash(statement)
+      } catch {
+        hash = null
+      }
       if (!cancelled) startTransition(() => setStand(anfrage, { key: contentKey, hash }))
     })()
     return () => { cancelled = true }
@@ -313,7 +320,11 @@ export function useVotes(statementId: string): UseVotesResult {
   // cast on: once that wording no longer counts (changed content, lost
   // verdict), the overlay is void and never counts.
   // Gebunden an die Anfrage (Connector, Aussage, Quelle) und an den Wortlaut.
-  const [bound, setBound] = useRequestState<{ value: VoteValue | null; contentHash: string } | null>(anfrage)
+  // Die eigene Aktion gehoert dem Menschen, der geklickt hat: Die Nutzer-ID
+  // ist Teil des Schluessels. Nach einem Nutzerwechsel am selben Connector
+  // gilt der Eintrag nicht mehr — weder als Anzeige noch fuer spaete Setzer.
+  const eigeneAnfrage = useRequestKey(anfrage, currentUserId)
+  const [bound, setBound] = useRequestState<{ value: VoteValue | null; contentHash: string } | null>(eigeneAnfrage)
   const rawPending = bound ?? null
   const pending = rawPending !== null && rawPending.contentHash === contentHash ? rawPending : null
 
@@ -325,8 +336,8 @@ export function useVotes(statementId: string): UseVotesResult {
 
   useEffect(() => {
     if (!rawPending) return
-    if (!pending || (pending.value ?? undefined) === persistedMyVote) setBound(anfrage, null)
-  }, [anfrage, rawPending, pending, persistedMyVote, setBound])
+    if (!pending || (pending.value ?? undefined) === persistedMyVote) setBound(eigeneAnfrage, null)
+  }, [eigeneAnfrage, rawPending, pending, persistedMyVote, setBound])
 
   // Personenmenge (Auswertung): the numbers count only the chosen people;
   // the own stance (myVote) stays independent of it.
@@ -371,8 +382,11 @@ export function useVotes(statementId: string): UseVotesResult {
     if (contentHash === null) return
 
     const requestId = ++latestRef.current
-    const fuer = anfrage
+    const fuer = eigeneAnfrage
     const setPending = (next: { value: VoteValue | null; contentHash: string } | null) => setBound(fuer, next)
+    // Geschrieben wird nur unter der Anmeldung, unter der geklickt wurde: Hat
+    // sich inzwischen ein anderer Mensch angemeldet, wird die Aktion verworfen.
+    const nochDerselbe = async (userId: string) => (await connector.getCurrentUser())?.id === userId
     // Optimistic feedback from the rendered state; the WRITE decision below
     // uses freshly read records, so serialized double-clicks resolve against
     // the true current stance, not a stale render.
@@ -392,6 +406,10 @@ export function useVotes(statementId: string): UseVotesResult {
       const existingMine = votesFromRelationRecords(freshRecords)
         .find((vote) => vote.voterId === userId)
 
+      if (!(await nochDerselbe(userId))) {
+        setPending(null)
+        return
+      }
       if (existingMine) {
         if (existingMine.value === value && existingMine.contentHash === contentHash) {
           // Same stance on the same wording again — withdraw the own vote.
@@ -411,12 +429,13 @@ export function useVotes(statementId: string): UseVotesResult {
       // mismatch and repair the OWN record, otherwise the optimistic vote
       // never converges.
       if (created.fields?.value !== value || created.fields?.contentHash !== contentHash) {
+        if (!(await nochDerselbe(userId))) return
         await connector.updateRelationRecord(created.id, { fields: { value, contentHash } })
       }
     } catch {
       if (latestRef.current === requestId) setPending(null)
     }
-  }, [connector, statementId, contentHash, myVote, currentUserId, anfrage, setBound])
+  }, [connector, statementId, contentHash, myVote, currentUserId, eigeneAnfrage, setBound])
 
   const vote = useCallback((value: VoteValue) => {
     const next = chainRef.current.then(() => performVote(value))

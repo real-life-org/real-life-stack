@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, Profiler, useLayoutEffect, type ReactNode } from "react"
+import { act, createElement, Profiler, startTransition, StrictMode, Suspense, useLayoutEffect, useState, type ReactNode } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createObservable, itemContentHash, voteRecordInput, type AuthState, type Item, type ReactiveObservable, type RelationRecord, type User } from "@real-life/data-interface"
@@ -64,6 +64,23 @@ function ohneBeziehungen() {
     getItems: async () => [], observe: () => createObservable<Item[]>([]),
     getItem: async () => null, observeItem: () => createObservable<Item | null>(null),
   }
+}
+
+/** Unbehandelte Ablehnungen waehrend `tun` auffangen und zurueckgeben. */
+async function fangeAblehnungen(tun: () => Promise<void>) {
+  const fehler: unknown[] = []
+  const vorher = process.listeners("unhandledRejection")
+  process.removeAllListeners("unhandledRejection")
+  const fang = (reason: unknown) => { fehler.push(reason) }
+  process.on("unhandledRejection", fang)
+  try {
+    await tun()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  } finally {
+    process.off("unhandledRejection", fang)
+    for (const listener of vorher) process.on("unhandledRejection", listener as never)
+  }
+  return fehler
 }
 
 let host: HTMLDivElement
@@ -181,6 +198,53 @@ describe("useVoteUsers: Namen gehoeren zu ihrer Quelle", () => {
   it("ohne Fähigkeit: sofort nicht ladend und leer", async () => {
     await zeige(ohneBeziehungen(), <Abgeschaltet id="a" an />)
     expect(log[0]).toMatchObject({ loading: false, n: 0 })
+  })
+})
+
+/**
+ * Beim Rendern wird nichts geschrieben, was ein verworfener Render
+ * hinterlassen kann (Runde 5): Rendert eine Transition B und suspendiert,
+ * bleibt A die aktive Anfrage — ein spaetes Ergebnis fuer A wird gezeigt.
+ */
+describe("useRequestState unter Suspense", () => {
+  function welt() {
+    const offen = new Map<string, () => void>()
+    const data = {
+      ...ohneBeziehungen(),
+      getRelatedItems: (id: string) => new Promise<Item[]>((resolve) => {
+        offen.set(id, () => resolve([{ ...KOMMENTAR, data: { content: "x", replyTo: "c0" } } as Item]))
+      }),
+      observeRelatedItems: () => createObservable<Item[]>([]),
+    }
+    return { data, antworte: (id: string) => offen.get(id)?.() }
+  }
+  const nie = new Promise<never>(() => {})
+  function Haengt({ an }: { an: boolean }) {
+    if (an) throw nie
+    return null
+  }
+  let schalte: ((id: string) => void) | null = null
+  function App() {
+    const [stand, setStand] = useState({ id: "a", haengt: false })
+    schalte = (id) => startTransition(() => setStand({ id, haengt: true }))
+    const r = useReplies(stand.id, "c0")
+    const eintrag = { id: stand.id, loading: r.isLoading, n: r.data.length }
+    useLayoutEffect(() => { log.push(eintrag) })
+    return <Haengt an={stand.haengt} />
+  }
+
+  it.each([["ohne Strict Mode", false], ["unter Strict Mode", true]] as Array<[string, boolean]>)("A sichtbar, B suspendiert, das Ergebnis fuer A trifft ein und wird gezeigt (%s)", async (_name, strikt) => {
+    const w = welt()
+    const baum = <Suspense fallback={null}><App /></Suspense>
+    await zeige(w.data, strikt ? <StrictMode>{baum}</StrictMode> : baum)
+    expect(letzter()).toMatchObject({ id: "a", loading: true, n: 0 })
+    await act(async () => { schalte!("b") })
+    await ruhe()
+    // B ist nicht committet: Die Transition haengt, A bleibt sichtbar.
+    expect(letzter()).toMatchObject({ id: "a" })
+    await act(async () => { w.antworte("a") })
+    await ruhe()
+    expect(letzter()).toMatchObject({ id: "a", loading: false, n: 1 })
   })
 })
 
@@ -600,6 +664,72 @@ describe("Stimmen: erstes Lesen, eigene Stimme, Nachpruefung", () => {
     }
   })
 
+  it("ein abgelehnter Hash beendet das Laden: nichts zaehlt, keine Stimmabgabe, keine unbehandelte Ablehnung", async () => {
+    const w = await welt((ich) => [stimme("v-ich", ich)])
+    const spy = vi.spyOn(crypto.subtle, "digest").mockImplementation((() => Promise.reject(new Error("kein Hash"))) as typeof crypto.subtle.digest)
+    let kannStimmen: boolean[] = []
+    function MitStimmrecht() {
+      const r = useVotes("s1")
+      const eintrag = { loading: r.isLoading, total: r.data.total, eigeneOffen: r.myVotePending }
+      const kann = r.canVote
+      useLayoutEffect(() => { stand.push(eintrag); kannStimmen.push(kann) })
+      return null
+    }
+    try {
+      stand = []
+      kannStimmen = []
+      const fehler = await fangeAblehnungen(async () => {
+        await zeige(w.mock, <MitStimmrecht />)
+        await eingeschwungen()
+      })
+      expect(fehler).toEqual([])
+      expect(stand.at(-1)).toEqual({ loading: false, total: 0, eigeneOffen: false })
+      expect(kannStimmen.at(-1)).toBe(false)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  /** Am selben Connector meldet sich ein anderer Mensch an (u1 → u2). */
+  async function wechsleNutzer(mock: MockConnector, id: string) {
+    const intern = mock as unknown as { users: Array<{ id: string; displayName: string }>; currentUser: unknown; currentUserObs: { set(v: unknown): void }; authState: { set(v: unknown): void } }
+    const user = intern.users.find((u) => u.id === id)!
+    await act(async () => {
+      intern.currentUser = user
+      intern.currentUserObs.set(user)
+      intern.authState.set({ status: "authenticated", user })
+    })
+  }
+
+  it("Nutzerwechsel bei offener eigener Stimme: u2 sieht sie nicht als seine, und sie wird nicht unter u2 geschrieben", async () => {
+    const w = await welt(() => [])
+    const offen: Array<() => void> = []
+    const lies = w.mock.getRelationRecords.bind(w.mock)
+    Object.assign(w.mock, { getRelationRecords: (f: never) => new Promise((resolve) => { offen.push(() => { void lies(f).then(resolve) }) }) })
+    const geschrieben = vi.spyOn(w.mock, "createRelationRecord")
+    let stimme: ((v: "red") => Promise<void>) | null = null
+    const meine: Array<string | undefined> = []
+    function Aktion() {
+      const r = useVotes("s1")
+      stimme = r.vote as never
+      const eintrag = r.data.myVote
+      useLayoutEffect(() => { meine.push(eintrag) })
+      return null
+    }
+    await zeige(w.mock, <Aktion />)
+    await eingeschwungen()
+    let laufend: Promise<void> | null = null
+    await act(async () => { laufend = stimme!("red") })
+    expect(meine.at(-1)).toBe("red")
+    await wechsleNutzer(w.mock, "u2")
+    await eingeschwungen()
+    expect(meine.at(-1)).toBeUndefined()
+    await act(async () => { while (offen.length) offen.shift()!(); await laufend })
+    await eingeschwungen()
+    expect(geschrieben).not.toHaveBeenCalled()
+    expect(meine.at(-1)).toBeUndefined()
+  })
+
   // Runde 4: „erstes Lesen abgeschlossen“ = Quelle geladen UND (leer ODER
   // Erstpruefung dieses Stands durch), gebunden an die konkrete Abfrage.
   it("leere Ladevorgabe, dann eine fremde Stimme bei angehaltener Pruefung: laedt durchgehend, bis die Pruefung durch ist", async () => {
@@ -651,6 +781,44 @@ describe("Stimmen: erstes Lesen, eigene Stimme, Nachpruefung", () => {
     await w.gibFrei()
     await eingeschwungen()
     expect(namen.at(-1)).toEqual({ loading: false, ids: "u2" })
+  })
+})
+
+describe("Optimistische Reaktion beim Nutzerwechsel", () => {
+  it("u1 reagiert, der Schreibweg haengt, u2 meldet sich an: keine Reaktion als die von u2, und nichts wird unter u2 geschrieben", async () => {
+    const mock = new MockConnector(
+      { items: [item("p1", "post")], users: [{ id: "u1", displayName: "Ich" }, { id: "u2", displayName: "Timo" }], groups: [{ id: "g", name: "Garten", data: {} }], groupMembers: { g: ["u1", "u2"] }, groupItems: { g: ["p1"] } } as never,
+      { allowFixtureAuthors: true },
+    )
+    mock.setCurrentGroup("g")
+    await mock.init()
+    const offen: Array<() => void> = []
+    const lies = mock.getRelatedItems.bind(mock)
+    Object.assign(mock, { getRelatedItems: (...a: never[]) => new Promise((resolve) => { offen.push(() => { void (lies as (...x: never[]) => Promise<Item[]>)(...a).then(resolve) }) }) })
+    const geschrieben = vi.spyOn(mock, "createItem")
+    let reagiere: ((emoji: string) => Promise<void>) | null = null
+    const meine: boolean[] = []
+    function Leiste() {
+      const r = useReactions("p1")
+      reagiere = r.react
+      const eintrag = r.data.some((x) => x.isMyReaction)
+      useLayoutEffect(() => { meine.push(eintrag) })
+      return null
+    }
+    await zeige(mock, <Leiste />)
+    await ruhe()
+    let laufend: Promise<void> | null = null
+    await act(async () => { laufend = reagiere!("👍") })
+    expect(meine.at(-1)).toBe(true)
+    const intern = mock as unknown as { users: Array<{ id: string }>; currentUser: unknown; currentUserObs: { set(v: unknown): void }; authState: { set(v: unknown): void } }
+    const u2 = intern.users.find((u) => u.id === "u2")!
+    await act(async () => { intern.currentUser = u2; intern.currentUserObs.set(u2); intern.authState.set({ status: "authenticated", user: u2 }) })
+    await ruhe()
+    expect(meine.at(-1)).toBe(false)
+    await act(async () => { while (offen.length) offen.shift()!(); await laufend })
+    await ruhe()
+    expect(geschrieben).not.toHaveBeenCalled()
+    expect(meine.at(-1)).toBe(false)
   })
 })
 
