@@ -49,7 +49,7 @@ Regeln:
 
 1. Ein Dokument gilt ganz oder gar nicht. Erst nach vollständiger Prüfung wird es der Stand seiner Quelle; bis dahin bleibt der vorige Stand sichtbar.
 2. Ein Item, dessen Inhalt gleich geblieben ist, MUSS sein bisheriges Objekt behalten. Ein unverändertes Dokument benachrichtigt keinen Beobachter von Items (`observe`, `observeItem`, `observeRelatedItems`); der Status einer Quelle kann sich dabei ändern (Zeitpunkt, `stale` zu `ok`).
-3. Listen sind nach `createdAt` absteigend geordnet, bevor `limit` und `offset` gelten ([reaktivitaet.md](reaktivitaet.md), Filter → Sort → Slice); verglichen werden Zeitpunkte, nicht Zeichenfolgen. Bei gleichem Zeitpunkt gilt die Reihenfolge der Konfiguration, innerhalb einer Quelle die des Dokuments.
+3. Die Listen von `getItems` und `observe` sind nach `createdAt` absteigend geordnet, bevor `limit` und `offset` gelten ([reaktivitaet.md](reaktivitaet.md), Filter → Sort → Slice); verglichen werden Zeitpunkte ohne Verlust, auch über Millisekunden hinaus, nicht Zeichenfolgen. Bei gleichem Zeitpunkt gilt die Reihenfolge der Konfiguration, innerhalb einer Quelle die des Dokuments.
 4. Eine Benachrichtigung setzt zuerst jede aktive Sicht auf den neuen Stand und ruft erst dann die Beobachter; ein Beobachter, der während dessen abgemeldet wird, wird nicht mehr gerufen.
 5. Nach dem Abbau (`dispose`) ändert sich kein Observable mehr und niemand wird mehr gerufen, auch nicht durch eine späte Antwort. Nach Zeitüberschreitung oder Abbau liest der Connector keine Antwort mehr und ruft keine Abbildung der App mehr.
 
@@ -87,5 +87,5 @@ Jeder Versuch endet, was immer dabei geworfen wird; danach gilt er als abgeschlo
 2. Dass etwas fehlt, sagt der Status der Quelle, nicht `loaded`. Eine Quelle, die nicht antwortet, verzögert das erste Bild bis zu ihrer Zeitüberschreitung.
 3. Wird ein Observable mit dem ersten Stand zugleich geladen, MUSS ein Beobachter genau einmal benachrichtigt werden.
 4. `observeSourceStatus()` ist von Anfang an geladen: Der Status selbst sagt mit `loading`, dass der erste Versuch noch läuft.
-5. Solange jemand eine Abfrage abonniert, liefert dieselbe Abfrage dasselbe Observable.
+5. Solange jemand eine Abfrage abonniert, liefert dieselbe Abfrage dasselbe Observable, gleich in welcher Reihenfolge ihre Felder stehen. `limit` und `offset` wirken in `observe` und `getItems` gleich, wie `applyPagination` aus `data-interface` sie anwendet.
 6. `init()` startet die Abfragen und wartet nicht auf das Netz. `getItems`, `getItem`, `getRelatedItems` und `getUser` warten auf das erste Bild.
