@@ -130,8 +130,13 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
   readonly #pending = new Set<LiveQuery>()
   /** True only inside #publish: the one place that writes the visible state. */
   #writing = false
-  /** What runs after the publication under way: notifications, warnings, waiting getters, deferred loads. */
-  #afterwards: (() => void)[] = []
+  /**
+   * What runs after the publication under way: notifications, warnings,
+   * waiting getters, deferred loads. `afterDispose`: whether it still runs
+   * once dispose() was called (by an earlier step, say); only settling
+   * waiting promises does.
+   */
+  #afterwards: { step: () => void; afterDispose: boolean }[] = []
   #stopWatchingVisibility: (() => void) | null = null
   /** Whether the first picture is drawn (spec 13: nothing shows before). */
   #pictured = false
@@ -438,18 +443,19 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
       write()
       for (const source of this.#sources) {
         const warning = this.#updateStatus(source)
-        if (warning !== null) this.#afterwards.push(() => console.warn(warning))
+        if (warning !== null) this.#afterwards.push({ step: () => console.warn(warning), afterDispose: false })
       }
       this.#rebuild()
       this.#version++
       for (const query of this.#live) if (query.update()) this.#pending.add(query)
-      if (this.#pending.size > 0) this.#afterwards.push(() => this.#scheduleNotify())
+      if (this.#pending.size > 0) this.#afterwards.push({ step: () => this.#scheduleNotify(), afterDispose: false })
     } finally {
       this.#writing = false
     }
     const steps = this.#afterwards
     this.#afterwards = []
-    for (const step of steps) {
+    for (const { step, afterDispose } of steps) {
+      if (this.#disposed && !afterDispose) continue
       try {
         step()
       } catch {
@@ -531,11 +537,15 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
       if (this.#conflict(source, first)) source.waiting = first
       else this.#show(source, first)
     }
-    this.#afterwards.push(() => this.#settlePicture())
+    this.#afterwards.push({ step: () => this.#settlePicture(), afterDispose: true })
     for (const source of this.#sources) {
-      this.#afterwards.push(() => {
-        if (source.deferred) source.deferred.start()
-        else this.#plan(source)
+      // After dispose the deferred loads are already released by dispose itself.
+      this.#afterwards.push({
+        step: () => {
+          if (source.deferred) source.deferred.start()
+          else this.#plan(source)
+        },
+        afterDispose: false,
       })
     }
   }

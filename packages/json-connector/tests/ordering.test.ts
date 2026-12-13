@@ -616,6 +616,43 @@ describe("what the connector hands out cannot be changed (review #664, round 5)"
   })
 })
 
+describe("nothing queued for after a publication runs after dispose (review #664, round 5)", () => {
+  it("a collision warning that disposes keeps the next warnings from running; getters still settle", async () => {
+    const c = connect({ sources: [{ id: "a", url: URL_A }, { id: "b", url: URL_B }, { id: "c", url: "/data/c.json" }] })
+    const warnings: unknown[] = []
+    vi.mocked(console.warn).mockImplementation((message) => { warnings.push(message); void c.dispose() })
+    await c.init()
+    const items = c.getItems()
+    http.reply(URL_A, json(doc(item("x"))))
+    http.reply(URL_B, json(doc(item("x"))))
+    http.reply("/data/c.json", json(doc(item("x"))))
+    await expect(items).resolves.toBeDefined()
+    await settle()
+    expect(warnings).toHaveLength(1)
+  })
+
+  it("an observer that disposes: no further warning, observer call or request; pending promises settle", async () => {
+    const c = connect({ sources: [{ id: "a", url: URL_A }, { id: "b", url: URL_B }] })
+    const calls: string[] = []
+    vi.mocked(console.warn).mockImplementation(() => { calls.push("warn") })
+    await c.init()
+    http.reply(URL_A, json(doc(item("x"))))
+    await settle()
+    const deferred = c.refresh("a")
+    c.observeSourceStatus().subscribe(() => { calls.push("status"); void c.dispose() })
+    c.observe({}).subscribe(() => calls.push("items"))
+    const items = c.getItems()
+    http.reply(URL_B, json(doc(item("x"))))
+    await expect(items).resolves.toBeDefined()
+    await expect(deferred).resolves.toBeUndefined()
+    await settle()
+    const requests = http.requests.length
+    expect(calls.filter((call) => call !== "warn")).toEqual(["status"])
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(http.requests).toHaveLength(requests)
+  })
+})
+
 describe("interval and timeout", () => {
   it("without intervalMs a source loads once and then only on refresh()", async () => {
     const c = connect()
