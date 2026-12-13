@@ -59,6 +59,15 @@ export interface ContractHarness {
   seedForeignItem?(context: ContractContext, item: { id: string; type: string; createdBy: string; data?: Record<string, unknown>; relations?: Item["relations"] }): Promise<void>
   /** Reason this harness cannot seed a foreign author — documents the gap. */
   cannotSeedForeignItem?: string
+  /**
+   * Plant items with a GIVEN `createdAt` directly in the store, bypassing
+   * the ingress — how stored or synced data reaches a connector. Needed for
+   * the shared order profile (reaktivitaet.md §8): equal instants, zone
+   * spellings, second 60. A harness that cannot do this must say so.
+   */
+  seedStampedItems?(context: ContractContext, items: Item[]): Promise<void>
+  /** Reason this harness cannot plant stamped items — documents the gap. */
+  cannotSeedStampedItems?: string
   /** A second space an item could be moved INTO, or null if unavailable. */
   movableTarget?(context: ContractContext): Promise<string | null>
   /**
@@ -237,6 +246,34 @@ export function describeDataInterfaceContract(name: string, harness: ContractHar
           expect(first.map((i) => i.id)).toEqual(expected.slice(0, 1))
           const second = await connector.getRelatedItems(root.id, predicate, { direction: "both", limit: 1, offset: 1 })
           expect(second.map((i) => i.id)).toEqual(expected.slice(1, 2))
+        })
+      })
+
+      it("related items follow the shared order profile: equal instants by id, zone spellings, second 60 last (reaktivitaet §8)", async () => {
+        if (harness.cannotSeedStampedItems) return
+        await withConnector(async (context) => {
+          const { connector, currentUserId } = context
+          if (!hasRelations(connector)) return
+          expect(harness.seedStampedItems, "Harness braucht seedStampedItems oder cannotSeedStampedItems").toBeDefined()
+          const p = unique("ct-profile")
+          const id = (name: string) => `${p}-${name}`
+          const stamped = (name: string, createdAt: string, relations?: Item["relations"]): Item =>
+            ({ id: id(name), type: "post", createdAt, createdBy: currentUserId, data: { title: name }, ...(relations ? { relations } : {}) }) as Item
+          const toRoot = [{ predicate: p, target: `item:${id("root")}` }]
+          await harness.seedStampedItems!(context, [
+            // root points at "a" (forward); everything else points at root (reverse).
+            stamped("root", "2026-01-01T00:00:00Z", [{ predicate: p, target: `item:${id("a")}` }]),
+            stamped("z", "2026-01-02T02:00:00+02:00", toRoot), // same instant as "a", other spelling
+            stamped("a", "2026-01-02T00:00:00.000Z"),
+            stamped("nano", "2026-01-02T00:00:00.000000001Z", toRoot),
+            stamped("leap", "2016-12-31T23:59:60Z", toRoot), // not an instant in this profile: last
+            stamped("old", "2026-01-01T00:00:00Z", toRoot),
+          ])
+          const ids = (items: Item[]) => items.map((item) => item.id)
+          const all = await connector.getRelatedItems(id("root"), p, { direction: "both" })
+          expect(ids(all)).toEqual(["nano", "a", "z", "old", "leap"].map(id))
+          const window = await connector.getRelatedItems(id("root"), p, { direction: "both", limit: 2, offset: 1 })
+          expect(ids(window)).toEqual(["a", "z"].map(id))
         })
       })
 
