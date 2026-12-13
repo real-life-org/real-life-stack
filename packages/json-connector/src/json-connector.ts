@@ -713,7 +713,10 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     const update = (): boolean => {
       if (seen === connector.#version) return false
       seen = connector.#version
-      const nextValue = computeOut()
+      // A value that comes back to what the subscribers were told keeps that
+      // reference: current changes only together with a notification.
+      const computed = computeOut()
+      const nextValue = shallowEqual(toldValue, computed) ? toldValue : computed
       const nextLoaded = isLoaded()
       const valueChanged = !shallowEqual(value, nextValue)
       const changed = valueChanged || nextLoaded !== loaded

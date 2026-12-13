@@ -666,6 +666,37 @@ describe("nothing queued for after a publication runs after dispose (review #664
   })
 })
 
+describe("a value that changes and changes back within one notification", () => {
+  it("keeps the reference of what was told last; nothing is told (review: reference stability)", async () => {
+    const c = connect({ sources: [{ id: "a", url: URL_A }, { id: "b", url: URL_B }] })
+    await c.init()
+    const k = (type: string) => ({ ...item("k"), type, relations: [{ predicate: "p", target: "item:root" }] })
+    // a shows k (another type); b's k waits for it.
+    http.reply(URL_A, json(doc(item("root"), { ...item("k"), type: "other" })))
+    http.reply(URL_B, json(doc(k("t"))))
+    await settle()
+    const list = c.observe({ type: "t" })
+    const related = c.observeRelatedItems("root", "p", { direction: "to" })
+    const calls: string[] = []
+    list.subscribe(() => calls.push("list"))
+    related.subscribe(() => calls.push("related"))
+    await settle()
+    const toldList = list.current
+    const toldRelated = related.current
+    expect(toldList).toEqual([])
+    expect(toldRelated).toEqual([])
+    // In one turn: a drops k, so b's k moves up (B); then b drops it (back to A).
+    const both = Promise.all([c.refresh("a"), c.refresh("b")])
+    http.reply(URL_A, json(doc(item("root"))))
+    http.reply(URL_B, json(doc()))
+    await both
+    await settle()
+    expect(calls).toEqual([])
+    expect(list.current).toBe(toldList)
+    expect(related.current).toBe(toldRelated)
+  })
+})
+
 describe("interval and timeout", () => {
   it("without intervalMs a source loads once and then only on refresh()", async () => {
     const c = connect()
