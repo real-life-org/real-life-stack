@@ -72,7 +72,8 @@ function copyJson(value: unknown, path: Path, depth: number): Json {
   for (const key of Object.keys(value)) {
     path.push(key)
     const entry: unknown = (value as Record<string, unknown>)[key]
-    if (entry !== undefined) entries.push([key, copyJson(entry, path, depth + 1)])
+    if (entry === undefined) throw new NotJson([...path], "undefined is not a JSON value")
+    entries.push([key, copyJson(entry, path, depth + 1)])
     path.pop()
   }
   // fromEntries defines own properties: a key "__proto__" stays data.

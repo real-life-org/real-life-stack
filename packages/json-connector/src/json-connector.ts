@@ -151,7 +151,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
         firstSettled: false,
         firstAttempt,
         settleFirst,
-        status: { id: source.id, state: "loading" },
+        status: Object.freeze({ id: source.id, state: "loading" as const }),
         warned: null,
       }
     })

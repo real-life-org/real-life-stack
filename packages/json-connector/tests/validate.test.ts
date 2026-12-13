@@ -272,8 +272,9 @@ describe("values that are not JSON (from a transform)", () => {
     expect(rejects(hostile).kind).toBe("format")
   })
 
-  it("treats an undefined object property as absent", () => {
-    expect(accepts(doc([item({ data: { title: "A", gone: undefined } })])).items[0].data).toEqual({ title: "A" })
+  it("rejects undefined as an object property: it is not a JSON value (review #664)", () => {
+    expect(rejects(doc([item({ data: { title: "A", gone: undefined } })]))).toMatchObject({ kind: "item", itemIndex: 0, field: "data.gone" })
+    expect(rejects(doc([item()], { users: [{ id: "u", displayName: undefined }] }))).toMatchObject({ kind: "format", field: "users[0].displayName" })
   })
 
   it("keeps a __proto__ key as data and does not change the prototype", () => {

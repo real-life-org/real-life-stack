@@ -401,6 +401,7 @@ describe("status", () => {
     connect()
     const status = connector.observeSourceStatus()
     expect(status.current).toEqual([{ id: "a", state: "loading" }])
+    expect(Object.isFrozen(status.current[0])).toBe(true)
     await connector.init()
     http.reply(URL_A, json(doc([])))
     await settle()
