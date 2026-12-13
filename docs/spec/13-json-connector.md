@@ -48,11 +48,11 @@ Regeln:
 ## Geltung
 
 1. Ein Dokument gilt ganz oder gar nicht. Erst nach vollständiger Prüfung wird es der Stand seiner Quelle; bis dahin bleibt der vorige Stand sichtbar.
-2. Ein Item oder Nutzer, dessen Inhalt gleich geblieben ist, MUSS sein bisheriges Objekt behalten; verglichen wird zuerst mit dem, was die Quelle zeigt. Ein unverändertes Dokument benachrichtigt keinen Beobachter von Items (`observe`, `observeItem`, `observeRelatedItems`); der Status einer Quelle kann sich dabei ändern (Zeitpunkt, `stale` zu `ok`).
+2. Ein Item oder Nutzer, dessen Inhalt gleich geblieben ist, MUSS sein bisheriges Objekt behalten; verglichen wird zuerst mit dem, was die Quelle zeigt. Alles, was der Connector herausgibt (Items, Nutzer, Listen, Status), ist eingefroren, bevor es zum ersten Mal herausgegeben wird. Ein unverändertes Dokument benachrichtigt keinen Beobachter von Items (`observe`, `observeItem`, `observeRelatedItems`); der Status einer Quelle kann sich dabei ändern (Zeitpunkt, `stale` zu `ok`).
 3. Die Listen von `getItems` und `observe` sind nach `createdAt` absteigend geordnet, bevor `limit` und `offset` gelten ([reaktivitaet.md](reaktivitaet.md), Filter → Sort → Slice); verglichen werden Zeitpunkte ohne Verlust, auch über Millisekunden hinaus, nicht Zeichenfolgen. Bei gleichem Zeitpunkt gilt die Reihenfolge der Konfiguration, innerhalb einer Quelle die des Dokuments.
 4. Ein neuer Stand wird in einem Schritt veröffentlicht: was jede Quelle zeigt und was wartet, die Status, die Lese-Indizes. Dazu gehört der Wert jeder abonnierten Sicht. Erst danach läuft etwas, das Code der App erreichen kann (Abruf, Abbildung, Warnung, wartende Aufrufe, Beobachter), jeder Schritt für sich: Wirft einer, laufen die übrigen. Was dieser Code liest, ist der ganze Stand, in abonnierten wie in frischen Sichten.
 5. Eine Benachrichtigung setzt zuerst jede aktive Sicht auf den neuen Stand und ruft erst dann die Beobachter; ein Beobachter, der während dessen abgemeldet wird, wird nicht mehr gerufen.
-6. Nach dem Abbau (`dispose`) ändert sich kein Observable mehr und niemand wird mehr gerufen, auch nicht durch eine späte Antwort. Nach Zeitüberschreitung oder Abbau liest der Connector keine Antwort mehr und ruft keine Abbildung der App mehr.
+6. Nach dem Abbau (`dispose`) ändert sich kein Observable mehr und niemand wird mehr gerufen, auch nicht durch eine späte Antwort. Das gilt auch für Schritte, die eine Veröffentlichung vor dem Abbau vorgemerkt hat (Warnungen, Benachrichtigungen, aufgeschobene Abrufe); wartende Aufrufe und `refresh` schließen ab. Nach Zeitüberschreitung oder Abbau liest der Connector keine Antwort mehr und ruft keine Abbildung der App mehr.
 
 ## Ids und Kollisionen
 
