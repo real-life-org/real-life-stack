@@ -26,6 +26,7 @@ import {
   hasRelationRecords,
   hasRelationRecordWriter,
   hasItemClaimVerification,
+  hasRelations,
   isWritable,
 } from "../index.js"
 
@@ -203,6 +204,36 @@ export function describeDataInterfaceContract(name: string, harness: ContractHar
           expect(new Set([page1[0]!.id, page2[0]!.id])).toEqual(new Set([first.id, second.id]))
         })
       })
+      it("related items: newest first across both directions, then limit/offset (reaktivitaet §8)", async () => {
+        await withConnector(async ({ connector, currentUserId }) => {
+          if (!isWritable(connector) || !hasRelations(connector)) return
+          const type = unique("ct-related")
+          const predicate = unique("ct-rel")
+          const tick = () => new Promise((resolve) => setTimeout(resolve, 5))
+          const old = await connector.createItem({ type, createdBy: currentUserId, data: { title: "old" } })
+          await tick()
+          const root = await connector.createItem({
+            type,
+            createdBy: currentUserId,
+            data: { title: "root" },
+            relations: [{ predicate, target: `item:${old.id}` }],
+          })
+          await tick()
+          const fresh = await connector.createItem({
+            type,
+            createdBy: currentUserId,
+            data: { title: "fresh" },
+            relations: [{ predicate, target: `item:${root.id}` }],
+          })
+          const all = await connector.getRelatedItems(root.id, predicate, { direction: "both" })
+          expect(all.map((i) => i.id)).toEqual([fresh.id, old.id])
+          const first = await connector.getRelatedItems(root.id, predicate, { direction: "both", limit: 1 })
+          expect(first.map((i) => i.id)).toEqual([fresh.id])
+          const second = await connector.getRelatedItems(root.id, predicate, { direction: "both", limit: 1, offset: 1 })
+          expect(second.map((i) => i.id)).toEqual([old.id])
+        })
+      })
+
       it("filters by bbox — positional items inside the box, everything else out", async () => {
         await withConnector(async ({ connector, currentUserId }) => {
           if (!isWritable(connector)) return

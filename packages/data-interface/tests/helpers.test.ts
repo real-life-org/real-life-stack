@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest"
-import { createObservable, shallowEqual, matchesFilter, findRelatedItems, BaseConnector } from "../src/base-connector.js"
+import { createObservable, shallowEqual, matchesFilter, findRelatedItems, compareNewestFirst, sortNewestFirst, BaseConnector } from "../src/base-connector.js"
 import type { Item, ItemFilter } from "../src/index.js"
 import { moduleHintsFor } from "../src/index.js"
 
@@ -391,6 +391,95 @@ describe("findRelatedItems", () => {
     expect(result).toHaveLength(2)
     expect(result.map((i) => i.id)).toContain("post-1")
     expect(result.map((i) => i.id)).toContain("comment-3")
+  })
+
+  // reaktivitaet.md §8 "Filter → Sort → Slice": sort by createdAt descending,
+  // THEN apply limit/offset — for every direction, not per direction.
+  describe("order and pagination (newest first, then limit/offset)", () => {
+    const at = (day: number) => `2026-01-${String(day).padStart(2, "0")}T00:00:00.000Z`
+    const ids = (items: Item[]) => items.map((i) => i.id)
+
+    it("both: a newer incoming item comes before an older outgoing target, so limit 1 keeps the newest", () => {
+      const old = createItem({ id: "old", createdAt: at(1) })
+      const root = createItem({ id: "root", createdAt: at(2), relations: [{ predicate: "relatedTo", target: "item:old" }] })
+      const fresh = createItem({ id: "fresh", createdAt: at(3), relations: [{ predicate: "relatedTo", target: "item:root" }] })
+      const items = [old, root, fresh]
+
+      expect(ids(findRelatedItems("root", items, "relatedTo", { direction: "both" }))).toEqual(["fresh", "old"])
+      expect(ids(findRelatedItems("root", items, "relatedTo", { direction: "both", limit: 1 }))).toEqual(["fresh"])
+      expect(ids(findRelatedItems("root", items, "relatedTo", { direction: "both", limit: 1, offset: 1 }))).toEqual(["old"])
+    })
+
+    it("from and to: newest first regardless of storage or relation order", () => {
+      const a = createItem({ id: "a", createdAt: at(1) })
+      const b = createItem({ id: "b", createdAt: at(3) })
+      const c = createItem({ id: "c", createdAt: at(2) })
+      const hub = createItem({
+        id: "hub",
+        createdAt: at(1),
+        relations: [
+          { predicate: "relatedTo", target: "item:a" },
+          { predicate: "relatedTo", target: "item:b" },
+          { predicate: "relatedTo", target: "item:c" },
+        ],
+      })
+      const r1 = createItem({ id: "r1", createdAt: at(1), relations: [{ predicate: "commentOn", target: "item:hub" }] })
+      const r2 = createItem({ id: "r2", createdAt: at(3), relations: [{ predicate: "commentOn", target: "item:hub" }] })
+      const r3 = createItem({ id: "r3", createdAt: at(2), relations: [{ predicate: "commentOn", target: "item:hub" }] })
+      const items = [a, b, c, hub, r1, r2, r3]
+
+      expect(ids(findRelatedItems("hub", items, "relatedTo"))).toEqual(["b", "c", "a"])
+      expect(ids(findRelatedItems("hub", items, "relatedTo", { limit: 2 }))).toEqual(["b", "c"])
+      expect(ids(findRelatedItems("hub", items, "commentOn", { direction: "to" }))).toEqual(["r2", "r3", "r1"])
+      expect(ids(findRelatedItems("hub", items, "commentOn", { direction: "to", offset: 1 }))).toEqual(["r3", "r1"])
+    })
+
+    it("both: an item connected in both directions appears once, at its own position", () => {
+      const mutual = createItem({ id: "mutual", createdAt: at(1), relations: [{ predicate: "relatedTo", target: "item:root" }] })
+      const newer = createItem({ id: "newer", createdAt: at(3), relations: [{ predicate: "relatedTo", target: "item:root" }] })
+      const root = createItem({ id: "root", createdAt: at(2), relations: [{ predicate: "relatedTo", target: "item:mutual" }] })
+      const items = [mutual, root, newer]
+
+      expect(ids(findRelatedItems("root", items, "relatedTo", { direction: "both" }))).toEqual(["newer", "mutual"])
+      expect(ids(findRelatedItems("root", items, "relatedTo", { direction: "both", offset: 1 }))).toEqual(["mutual"])
+    })
+
+    it("equal createdAt: ties break by id, independent of storage order", () => {
+      const relations = [{ predicate: "commentOn", target: "item:p" }]
+      const p = createItem({ id: "p", createdAt: at(1) })
+      const x = createItem({ id: "x", createdAt: at(2), relations })
+      const y = createItem({ id: "y", createdAt: at(2), relations })
+      const z = createItem({ id: "z", createdAt: at(2), relations })
+
+      const forward = findRelatedItems("p", [p, x, y, z], "commentOn", { direction: "to" })
+      const backward = findRelatedItems("p", [z, y, p, x], "commentOn", { direction: "to" })
+      expect(ids(forward)).toEqual(["x", "y", "z"])
+      expect(ids(backward)).toEqual(["x", "y", "z"])
+      expect(ids(findRelatedItems("p", [z, y, p, x], "commentOn", { direction: "to", limit: 1, offset: 1 }))).toEqual(["y"])
+    })
+
+    it("compares instants, not spellings: a timestamp without milliseconds is not older than the same instant with them", () => {
+      const relations = [{ predicate: "commentOn", target: "item:p" }]
+      const p = createItem({ id: "p", createdAt: at(1) })
+      const later = createItem({ id: "later", createdAt: "2026-01-02T00:00:00.500Z", relations })
+      const plain = createItem({ id: "plain", createdAt: "2026-01-02T00:00:00Z", relations })
+
+      expect(ids(findRelatedItems("p", [p, plain, later], "commentOn", { direction: "to" }))).toEqual(["later", "plain"])
+    })
+  })
+})
+
+describe("compareNewestFirst", () => {
+  it("orders by createdAt descending, then id ascending, and does not mutate its input", () => {
+    const items = [
+      createItem({ id: "b", createdAt: "2026-01-01T00:00:00.000Z" }),
+      createItem({ id: "c", createdAt: "2026-01-02T00:00:00.000Z" }),
+      createItem({ id: "a", createdAt: "2026-01-01T00:00:00.000Z" }),
+    ]
+    const snapshot = items.map((i) => i.id)
+    expect(sortNewestFirst(items).map((i) => i.id)).toEqual(["c", "a", "b"])
+    expect(items.map((i) => i.id)).toEqual(snapshot)
+    expect(compareNewestFirst(items[0]!, items[2]!)).toBeGreaterThan(0)
   })
 })
 

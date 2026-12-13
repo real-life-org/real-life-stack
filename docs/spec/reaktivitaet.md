@@ -254,6 +254,8 @@ import { findRelatedItems } from "@real-life/data-interface"
 findRelatedItems(itemId, allItems, predicate?, options?)
 ```
 
+Der Helper liefert die Treffer neueste zuerst und wendet `limit`/`offset` erst danach an (siehe [8. Pagination](#8-pagination-limit)).
+
 ---
 
 ## 5. Gruppen-Kontext
@@ -414,6 +416,10 @@ const filtered = allItems.filter(item => matchesFilter(item, filter))
 const sorted = filtered.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
 return sorted.slice(filter.offset ?? 0, (filter.offset ?? 0) + (filter.limit ?? Infinity))
 ```
+
+Die Reihenfolge gilt genauso für `getRelatedItems()` und `observeRelatedItems()`, in jeder `direction`. Bei `"both"` werden Vorwärts- und Rückverweise erst zu einer Menge vereinigt (ein Item, das in beiden Richtungen verbunden ist, kommt einmal vor), dann sortiert, dann geschnitten.
+
+Die Reihenfolge steht an einer Stelle: `compareNewestFirst` aus `@real-life/data-interface` (`sortNewestFirst` für eine sortierte Kopie). Sie vergleicht Zeitpunkte, nicht Schreibweisen (`…00Z` und `…00.000Z` sind derselbe Zeitpunkt); ein `createdAt`, das sich nicht lesen lässt, gilt als ältestes. Bei gleichem Zeitpunkt entscheidet die `id` aufsteigend in Codepunkt-Ordnung, damit das Ergebnis nicht von der Speicherreihenfolge abhängt.
 
 ### Skalierungsgrenzen im CRDT-Fall
 

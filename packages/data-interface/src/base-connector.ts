@@ -169,11 +169,38 @@ export function matchesFilter(item: Item, filter: ItemFilter): boolean {
 }
 
 /**
+ * The one order for item lists that are paginated (reaktivitaet.md §8,
+ * "Filter → Sort → Slice"): newest `createdAt` first. Instants are compared,
+ * not spellings, so "…00Z" and "…00.000Z" are the same moment. A timestamp
+ * that does not parse counts as oldest. Equal instants break by `id`
+ * (code-point order, ascending), so the result never depends on storage order.
+ */
+export function compareNewestFirst(a: Item, b: Item): number {
+  const byTime = instantOf(b.createdAt) - instantOf(a.createdAt)
+  if (byTime !== 0 && !Number.isNaN(byTime)) return byTime
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+}
+
+function instantOf(createdAt: string): number {
+  const ms = Date.parse(createdAt)
+  return Number.isNaN(ms) ? Number.NEGATIVE_INFINITY : ms
+}
+
+/** Copy of `items` in the order of `compareNewestFirst`. */
+export function sortNewestFirst<T extends Item>(items: readonly T[]): T[] {
+  return [...items].sort(compareNewestFirst)
+}
+
+/**
  * Find related items with support for forward, reverse, and bidirectional lookups.
  *
  * - "from" (default): item has relation → find targets
  * - "to": find items whose relations point TO this item (reverse/incoming)
- * - "both": union of "from" and "to"
+ * - "both": union of "from" and "to"; an item connected in both directions
+ *   appears once
+ *
+ * The result is ordered by `compareNewestFirst` before `limit`/`offset` cut a
+ * window (reaktivitaet.md §8) — the same order for every direction.
  */
 export function findRelatedItems(
   itemId: string,
@@ -223,7 +250,7 @@ export function findRelatedItems(
     }
   }
 
-  return applyPagination(results, options?.limit, options?.offset)
+  return applyPagination(sortNewestFirst(results), options?.limit, options?.offset)
 }
 
 const DEFAULT_GROUP: Group = { id: "default", name: "Default" }
