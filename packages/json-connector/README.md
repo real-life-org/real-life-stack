@@ -67,7 +67,7 @@ A source whose server speaks its own JSON brings a pure function from that JSON 
 ## Loading
 
 - **Once by default.** Without `intervalMs` a source is loaded by `init()` and afterwards only by `refresh()`.
-- **Interval.** With `intervalMs` (at least 10 000) the next request follows that long after the previous one ended.
+- **Interval.** With `intervalMs` (at least 10 000) the next request follows that long after the previous one ended. The first interval of a source that finished its first attempt early begins with the common first picture.
 - **Hidden page.** While `document.visibilityState` is `hidden`, the interval rests; when the page becomes visible, every source with an interval is asked at once. Without a `document` (Node) the interval runs on.
 - **Conditional requests.** Requests carry `If-None-Match` and `If-Modified-Since` from the `ETag` and `Last-Modified` of the state the source shows; validators of a document that waits are not sent. A `304` confirms the state whose validators were sent and notifies no item observer; if the source no longer shows that state, it is loaded again without validators.
 - **One request per source.** `refresh()` during a request waits for it instead of starting a second one, also when called from inside `fetch`. Each request ends once, whatever is thrown: by its answer, its timeout (`timeoutMs` of the connector, default 15 s, or of the source) or `dispose()`. During the first load a `refresh()` of a source that has already answered runs after the first picture. After the timeout or `dispose()` a late answer is not read and `transform` is not called.
