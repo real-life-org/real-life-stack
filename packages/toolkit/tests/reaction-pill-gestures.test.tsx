@@ -83,6 +83,8 @@ describe("ReactionPill — Zahl-Klick vs. Reaktion", () => {
     const { host, root, created } = await mount([reaction("r1", "👍", "other")], onOpenDetails)
     const emoji = host.querySelector("[data-reaction-emoji]")
     expect(emoji).not.toBeNull()
+    // Mit canReact ist die Pille ein Umschalter.
+    expect(emoji!.parentElement!.getAttribute("aria-pressed")).toBe("false")
 
     await clickLike(emoji!)
 
@@ -146,6 +148,14 @@ describe("ReactionPill — ohne canReact", () => {
 
     expect(onOpenDetails).toHaveBeenCalledTimes(2)
     expect(onOpenDetails).toHaveBeenNthCalledWith(1, "👍")
+    await act(async () => root.unmount())
+    host.remove()
+  })
+
+  it("beschreibt sich nicht als Umschalter (kein aria-pressed), wenn sie nur die Liste oeffnet", async () => {
+    const { host, root } = await mountLesend(vi.fn())
+    const pille = host.querySelector("[data-reaction-emoji]")!.parentElement!
+    expect(pille.hasAttribute("aria-pressed")).toBe(false)
     await act(async () => root.unmount())
     host.remove()
   })

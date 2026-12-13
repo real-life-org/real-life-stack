@@ -39,9 +39,12 @@ interface PillProps {
   onOpenDetails?: (emoji: string) => void
   /** Names behind this emoji, for the hover tooltip. */
   reactorNames?: string[]
+  /** Whether activating the pill toggles the own reaction. Without it the
+      pill only opens the reactor list and is no toggle (no `aria-pressed`). */
+  toggles?: boolean
 }
 
-function ReactionPill({ reaction, onReact, onOpenDetails, reactorNames }: PillProps) {
+function ReactionPill({ reaction, onReact, onOpenDetails, reactorNames, toggles = true }: PillProps) {
   const { t } = useI18n()
   const { emoji, count, isMyReaction } = reaction
   const pressTimerRef = useRef<ReturnType<typeof setTimeout>>(null)
@@ -97,7 +100,7 @@ function ReactionPill({ reaction, onReact, onOpenDetails, reactorNames }: PillPr
       )}
       title={tooltip}
       aria-label={`${t("reactions.pill", { name, count })}${isMyReaction ? t("reactions.yours") : ""}${reactorNames?.length ? `: ${reactorNames.join(", ")}` : ""}`}
-      aria-pressed={isMyReaction}
+      aria-pressed={toggles ? isMyReaction : undefined}
       role="button"
       tabIndex={0}
       onPointerDown={handlePointerDown}
@@ -188,6 +191,7 @@ export function ReactionBar({ itemId, maxVisible = 6, onOpenDetails, className }
           // Ohne canReact fuehrt die primaere Aktivierung (Tippen, Enter,
           // Leertaste) auf die Liste der Reagierenden statt ins Leere.
           onReact={canReact ? handleReact : openDetails}
+          toggles={canReact}
           onOpenDetails={openDetails}
           reactorNames={namesFor(r)}
         />
