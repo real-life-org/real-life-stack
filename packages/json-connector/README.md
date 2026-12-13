@@ -28,7 +28,9 @@ connector.observeSourceStatus()               // per source: loading | ok | stal
 await connector.refresh("rooms")              // load one source again (or all without an id)
 ```
 
-All sources form one space, in the order of the configuration. Every item carries the id of its source in `_source`, and the filter `{ source: "rooms" }` selects it.
+All sources form one space. Lists are ordered by `createdAt`, newest first, before `limit` and `offset` apply; on equal times the order of the configuration and of the document holds. Every item carries the id of its source in `_source`, and the filter `{ source: "rooms" }` selects it. While someone subscribes, the same query returns the same observable.
+
+When two sources bring the same id, the picture is computed from what each source last showed and its newest document, in configuration order: the first load shows the same in every arrival order, and afterwards a change never takes from another source what it shows (spec 13).
 
 ## The format `rls-items/1`
 
@@ -61,13 +63,13 @@ A source whose server speaks its own JSON brings a pure function from that JSON 
 - **Once by default.** Without `intervalMs` a source is loaded by `init()` and afterwards only by `refresh()`.
 - **Interval.** With `intervalMs` (at least 10 000) the next request follows that long after the previous one ended.
 - **Hidden page.** While `document.visibilityState` is `hidden`, the interval rests; when the page becomes visible, every source with an interval is asked at once. Without a `document` (Node) the interval runs on.
-- **Conditional requests.** Requests carry `If-None-Match` and `If-Modified-Since` from the `ETag` and `Last-Modified` of the state the source holds; validators of a document that was rejected are not kept. A `304` confirms the held state and notifies nobody.
-- **One request per source.** `refresh()` during a request waits for it instead of starting a second one. Each request ends once: by its answer, its timeout (`timeoutMs`, default 15 s) or `dispose()`.
+- **Conditional requests.** Requests carry `If-None-Match` and `If-Modified-Since` from the `ETag` and `Last-Modified` of the state the source holds; validators of a document that was rejected are not kept. A `304` confirms the state whose validators were sent and notifies no item observer; if that state is no longer held, the source is loaded again without validators.
+- **One request per source.** `refresh()` during a request waits for it instead of starting a second one, also when called from inside `fetch`. Each request ends once, whatever is thrown: by its answer, its timeout (`timeoutMs`, default 15 s) or `dispose()`. After the timeout or `dispose()` a late answer is not read and `transform` is not called.
 - **Size.** `maxBytes` (default 5 MiB) is counted while the body is read, also without `Content-Length`.
 
 ## Errors and `loaded`
 
-An error never changes a state; `observeSourceStatus()` names it (`network`, `http`, `size`, `parse`, `transform`, `format`, `unsupported`, `item`, `collision`) with index, id and field where there are any, and `console.warn` reports each new error once. An observable is `loaded` once the first attempt of every source it depends on has ended, success or failure, so a missing source does not hide the others. Show the status next to the data to tell "empty" from "could not load".
+An error never changes a state; `observeSourceStatus()` names it (`network`, `http`, `size`, `parse`, `transform`, `format`, `unsupported`, `item`, `collision`) with index, id and field where there are any, and `console.warn` reports each new error once. An observable is `loaded` once the first attempt of every source it depends on has ended, success or failure, so a missing source does not hide the others. `observeSourceStatus()` itself is loaded from the start; its `loading` state says that the first attempt is still running. Show the status next to the data to tell "empty" from "could not load".
 
 ## What it does not do
 
