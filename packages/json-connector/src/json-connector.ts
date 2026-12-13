@@ -15,7 +15,7 @@ import {
   type UserLookup,
 } from "@real-life/data-interface"
 import type { JsonSource, SourceError, SourceStatus } from "./document.js"
-import { validateDocument, type CheckedDocument } from "./validate.js"
+import { dateTimeInstant, validateDocument, type CheckedDocument } from "./validate.js"
 
 export interface JsonConnectorOptions {
   /** The documents to read; their items form one space, in this order. */
@@ -122,6 +122,8 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
   #byId = new Map<string, Item>()
   #users = new Map<string, User>()
   readonly #live = new Set<LiveQuery>()
+  /** createdAt of every shown item as an instant, for the order of lists. */
+  readonly #instants = new WeakMap<Item, number>()
   #flushScheduled = false
   #stopWatchingVisibility: (() => void) | null = null
 
@@ -392,7 +394,10 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     const items = document.checked.items.map((item) => {
       const old = known.get(item.id)
       if (old && old.key === document.keys.get(item.id)) return old.item
-      return deepFreeze(canonicalItem({ ...item, _source: source.id }))
+      const frozen = deepFreeze(canonicalItem({ ...item, _source: source.id }))
+      // The check accepted createdAt, so it has an instant.
+      this.#instants.set(frozen, dateTimeInstant(frozen.createdAt) ?? 0)
+      return frozen
     })
     return { ...document, items, users: document.checked.users.map((user) => deepFreeze({ ...user })) }
   }
@@ -519,7 +524,10 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
       }
       for (const user of source.shown.users) if (!users.has(user.id)) users.set(user.id, user)
     }
-    this.#items = items
+    // Newest createdAt first (reaktivitaet.md, Filter → Sort → Slice); the
+    // sort is stable, so ties keep configuration and document order.
+    const instant = (item: Item) => this.#instants.get(item) ?? 0
+    this.#items = items.sort((a, b) => instant(b) - instant(a))
     this.#byId = byId
     this.#users = users
   }

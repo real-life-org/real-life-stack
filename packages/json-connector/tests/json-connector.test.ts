@@ -184,6 +184,26 @@ describe("reading", () => {
   })
 })
 
+describe("order (spec reaktivitaet: filter, sort, slice)", () => {
+  it("lists the newest createdAt first, compares instants across offsets, keeps configuration and document order on ties, and slices after sorting", async () => {
+    http.serve(URL_A, json(doc([
+      item("old", { createdAt: "2026-11-01T00:00:00Z" }),
+      item("tie-1", { createdAt: "2026-11-10T00:00:00Z" }),
+      item("east", { createdAt: "2026-11-19T10:00:00+02:00" }),
+      item("tie-2", { createdAt: "2026-11-10T00:00:00.000Z" }),
+      item("utc", { createdAt: "2026-11-19T09:00:00Z" }),
+    ])))
+    http.serve("/data/b.json", json(doc([item("tie-b", { createdAt: "2026-11-10T00:00:00+00:00" })])))
+    connector = new JsonConnector({ sources: [{ id: "a", url: URL_A }, { id: "b", url: "/data/b.json" }], fetch: http.fetch })
+    await connector.init()
+    const ids = async (filter = {}) => (await connector.getItems(filter)).map((i) => i.id)
+    expect(await ids()).toEqual(["utc", "east", "tie-1", "tie-2", "tie-b", "old"])
+    expect(await ids({ limit: 1 })).toEqual(["utc"])
+    expect(await ids({ offset: 2, limit: 2 })).toEqual(["tie-1", "tie-2"])
+    expect(connector.observe({ limit: 2 }).current.map((i) => i.id)).toEqual(["utc", "east"])
+  })
+})
+
 describe("users", () => {
   it("looks up the users of the document and answers null for anyone else", async () => {
     http.serve(URL_A, json(doc([item("one")], [{ id: "reallife-lab", displayName: "RealLife Lab" }])))

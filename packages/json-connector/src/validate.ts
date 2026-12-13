@@ -255,22 +255,35 @@ function isUri(value: Json | undefined): boolean {
   return typeof value === "string" && URI_PATTERN.test(value)
 }
 
-const DATE_TIME_PATTERN = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[Zz]|[+-](\d{2}):(\d{2}))$/
+const DATE_TIME_PATTERN = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/
+
+function isDateTime(value: Json | undefined): boolean {
+  return dateTimeInstant(value) !== null
+}
 
 /**
- * RFC 3339 `date-time` (the `format` of the base/v1 schema), checked field
- * by field: no rule here relies on a date parser normalising for it.
+ * An RFC 3339 `date-time` (the `format` of the base/v1 schema) as
+ * milliseconds since 1970, or null when the value is not one. Checked and
+ * computed field by field: no rule here relies on a date parser
+ * normalising for it. A leap second counts as the next second.
  */
-function isDateTime(value: Json | undefined): boolean {
-  if (typeof value !== "string") return false
+export function dateTimeInstant(value: unknown): number | null {
+  if (typeof value !== "string") return null
   const match = DATE_TIME_PATTERN.exec(value)
-  if (!match) return false
+  if (!match) return null
   const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number)
-  if (month < 1 || month > 12) return false
-  if (day < 1 || day > daysInMonth(year, month)) return false
-  if (hour > 23 || minute > 59 || second > 60) return false
-  if (match[7] !== undefined && (Number(match[7]) > 23 || Number(match[8]) > 59)) return false
-  return true
+  if (month < 1 || month > 12) return null
+  if (day < 1 || day > daysInMonth(year, month)) return null
+  if (hour > 23 || minute > 59 || second > 60) return null
+  const sign = match[8] === "-" ? -1 : 1
+  const offsetHours = match[9] === undefined ? 0 : Number(match[9])
+  const offsetMinutes = match[10] === undefined ? 0 : Number(match[10])
+  if (offsetHours > 23 || offsetMinutes > 59) return null
+  const millis = match[7] === undefined ? 0 : Number(`0.${match[7]}`) * 1000
+  const local = new Date(0)
+  local.setUTCFullYear(year, month - 1, day)
+  local.setUTCHours(hour, minute, second, 0)
+  return local.getTime() + millis - sign * (offsetHours * 60 + offsetMinutes) * 60_000
 }
 
 function daysInMonth(year: number, month: number): number {
