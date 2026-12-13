@@ -148,3 +148,51 @@ describe("the configuration is read once and copied (issue #673)", () => {
     expect(http.requests.map((r) => r.url)).toEqual([URL_A])
   })
 })
+
+describe("review #664, round 9", () => {
+  it.each([
+    ["length -1", -1],
+    ["length NaN", Number.NaN],
+    ["length 1.5", 1.5],
+    ["length 2^32", 2 ** 32],
+  ])("refuses a list whose length reads as %s", (_name, length) => {
+    const list = new Proxy([{ id: "a", url: URL_A }], { get: (target, key) => (key === "length" ? length : Reflect.get(target, key)) })
+    expect(make({ sources: list })).toThrow(TypeError)
+  })
+
+  it("refuses a place that only a prototype fills", () => {
+    const list: unknown[] = new Array(1)
+    Object.setPrototypeOf(list, Object.assign(Object.create(Array.prototype), { 0: { id: "a", url: URL_A } }))
+    expect(make({ sources: list })).toThrow("sources[0] is missing")
+  })
+
+  it("calls transform without this: a later change of the source object cannot reach it", async () => {
+    const http = new FakeHttp()
+    http.serve(URL_A, json({ format: "rls-items/1", items: [] }))
+    let seenThis: unknown = "not called"
+    const source = {
+      id: "a",
+      url: URL_A,
+      transform(this: unknown, raw: unknown) {
+        seenThis = this
+        return raw
+      },
+    }
+    connector = new JsonConnector({ sources: [source], fetch: http.fetch })
+    source.url = "/elsewhere.json"
+    await connector.init()
+    await connector.getItems()
+    expect(seenThis).toBeUndefined()
+  })
+
+  it("accepts plain objects from another realm (an iframe), taking only their own fields", async () => {
+    const { runInNewContext } = await import("node:vm")
+    const foreign = runInNewContext(`({ sources: [{ id: "a", url: "${URL_A}", intervalMs: 10000 }], timeoutMs: 5000 })`) as Record<string, unknown>
+    const http = new FakeHttp()
+    http.serve(URL_A, json({ format: "rls-items/1", items: [] }))
+    connector = new JsonConnector({ ...foreign, fetch: http.fetch } as never)
+    expect(() => new JsonConnector(Object.assign(foreign, { fetch: http.fetch }) as never)).not.toThrow()
+    const foreignClass = runInNewContext("new (class X { constructor() { this.sources = [] } })()")
+    expect(() => new JsonConnector(foreignClass as never)).toThrow(TypeError)
+  })
+})

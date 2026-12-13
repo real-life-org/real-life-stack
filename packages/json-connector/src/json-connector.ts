@@ -405,7 +405,9 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     if (source.transform) {
       try {
         this.#assertOutside()
-        raw = source.transform(raw)
+        // Called as a plain function, without this (README).
+        const transform = source.transform
+        raw = transform(raw)
       } catch (cause) {
         return failure("transform", `transform failed: ${describe(cause)}`)
       }
@@ -878,19 +880,25 @@ function readOptions(options: unknown): Config {
  */
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false
+  if (Object.prototype.toString.call(value) !== "[object Object]") return false
   const prototype: unknown = Object.getPrototypeOf(value)
-  return prototype === Object.prototype || prototype === null
+  // No prototype, or the root prototype of its realm: Object.prototype here
+  // or in an iframe. A class instance or Object.create(x) has one more step.
+  return prototype === null || Object.getPrototypeOf(prototype) === null
 }
 
 function readSources(value: unknown): readonly SourceConfig[] {
   if (!Array.isArray(value)) throw new TypeError("sources must be a list")
   // Every place from 0 to length - 1, read once: map and forEach skip a missing place.
-  const length = value.length
-  if (length === 0) throw new TypeError("sources must not be empty")
+  const length: unknown = value.length
+  if (typeof length !== "number" || !Number.isInteger(length) || length < 1 || length > 2 ** 32 - 1) {
+    throw new TypeError(`sources must be a non-empty list; its length is ${String(length)}`)
+  }
   const ids = new Set<string>()
   const read: SourceConfig[] = []
   for (let index = 0; index < length; index++) {
-    const source: unknown = value[index]
+    // An own entry: a place that only a prototype fills is missing.
+    const source: unknown = Object.prototype.hasOwnProperty.call(value, index) ? value[index] : undefined
     if (source === undefined || source === null) throw new TypeError(`sources[${index}] is missing`)
     if (!isPlainObject(source)) throw new TypeError(`sources[${index}] must be a plain object`)
     const given = source
@@ -904,12 +912,10 @@ function readSources(value: unknown): readonly SourceConfig[] {
     ids.add(id)
     if (typeof url !== "string" || url === "") throw new TypeError(`${name}.url must be a non-empty string`)
     if (transform !== undefined && typeof transform !== "function") throw new TypeError(`${name}.transform must be a function`)
-    // Called on the object it came with, read once.
-    const bound = transform === undefined ? undefined : (transform as (raw: unknown) => unknown).bind(source)
     read.push(Object.freeze({
       id,
       url,
-      transform: bound,
+      transform: transform as ((raw: unknown) => unknown) | undefined,
       intervalMs: integerIn(intervalMs, `${name}.intervalMs`, MIN_INTERVAL_MS, MAX_TIMER_MS),
       timeoutMs: integerIn(timeoutMs, `${name}.timeoutMs`, 1, MAX_TIMER_MS),
     }))
