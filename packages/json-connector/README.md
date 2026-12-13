@@ -1,0 +1,77 @@
+# @real-life/json-connector
+
+Read-only connector for JSON documents over HTTP. It loads one or more documents, checks them, and serves their items behind the `DataInterface` of [`@real-life/data-interface`](../data-interface), with relations and user lookup. It does not write, has no groups and no sign-in.
+
+The contract (format, validity, collisions, errors, `loaded`) is [docs/spec/13-json-connector.md](../../docs/spec/13-json-connector.md).
+
+## Install
+
+```bash
+npm install --save-exact @real-life/data-interface @real-life/json-connector
+```
+
+## Use
+
+```ts
+import { JsonConnector } from "@real-life/json-connector"
+
+const connector = new JsonConnector({
+  sources: [
+    { id: "strategy", url: "/data/strategy.items.json" },
+    { id: "rooms", url: "/feeds/rooms.json", transform: roomsToItems, intervalMs: 60_000 },
+  ],
+})
+await connector.init() // starts the requests, does not wait for them
+
+connector.observe({ type: "adventure" })      // like any connector
+connector.observeSourceStatus()               // per source: loading | ok | stale | failed, with the error
+await connector.refresh("rooms")              // load one source again (or all without an id)
+```
+
+All sources form one space, in the order of the configuration. Every item carries the id of its source in `_source`, and the filter `{ source: "rooms" }` selects it.
+
+## The format `rls-items/1`
+
+```json
+{
+  "format": "rls-items/1",
+  "items": [
+    {
+      "id": "adventure:m0",
+      "type": "adventure",
+      "createdAt": "2026-11-19T00:00:00Z",
+      "createdBy": "reallife-lab",
+      "@context": ["https://real-life-stack.org/vocab/base/v1"],
+      "data": { "title": "M0 Basics" },
+      "relations": [{ "predicate": "advances", "target": "item:card-06" }]
+    }
+  ],
+  "users": [{ "id": "reallife-lab", "displayName": "RealLife Lab" }]
+}
+```
+
+Items have the shape of spec 02. A document applies as a whole or not at all; until a new one passes the check, the last good state stays visible. `validateDocument(raw)` is exported, so a producer can check its output with the same function.
+
+## `transform`
+
+A source whose server speaks its own JSON brings a pure function from that JSON to an `rls-items/1` document. The connector calls it after parsing and checks the result like a document from the wire. A transform that throws is an error of that source. The mapping belongs to the app; the connector knows no foreign format.
+
+## Loading
+
+- **Once by default.** Without `intervalMs` a source is loaded by `init()` and afterwards only by `refresh()`.
+- **Interval.** With `intervalMs` (at least 10 000) the next request follows that long after the previous one ended.
+- **Hidden page.** While `document.visibilityState` is `hidden`, the interval rests; when the page becomes visible, every source with an interval is asked at once. Without a `document` (Node) the interval runs on.
+- **Conditional requests.** Requests carry `If-None-Match` and `If-Modified-Since` from the `ETag` and `Last-Modified` of the state the source holds; validators of a document that was rejected are not kept. A `304` confirms the held state and notifies nobody.
+- **One request per source.** `refresh()` during a request waits for it instead of starting a second one. Each request ends once: by its answer, its timeout (`timeoutMs`, default 15 s) or `dispose()`.
+- **Size.** `maxBytes` (default 5 MiB) is counted while the body is read, also without `Content-Length`.
+
+## Errors and `loaded`
+
+An error never changes a state; `observeSourceStatus()` names it (`network`, `http`, `size`, `parse`, `transform`, `format`, `unsupported`, `item`, `collision`) with index, id and field where there are any, and `console.warn` reports each new error once. An observable is `loaded` once the first attempt of every source it depends on has ended, success or failure, so a missing source does not hide the others. Show the status next to the data to tell "empty" from "could not load".
+
+## What it does not do
+
+- **Write.** There is no `ItemWriter`; surfaces that ask `isWritable` offer no writing.
+- **Groups.** There is no `GroupManager`; all sources are one space.
+- **Sign-in.** There is no `Authenticatable` and no current user. Access to the documents is the business of the server serving them.
+- **Relation records and claims.** Embedded relations are read; `relation` items stay ordinary items.

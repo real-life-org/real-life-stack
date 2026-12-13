@@ -67,9 +67,9 @@ Play-Auslieferung.
 
 ## Die npm-Pakete
 
-Konfiguriert in `release-please-config.json` — **sechs** publizierbare Pakete:
+Konfiguriert in `release-please-config.json` — **sieben** publizierbare Pakete:
 `data-interface`, `toolkit`, `mock-connector`, `local-connector`, `wot-connector`,
-`supabase-connector`.
+`supabase-connector`, `json-connector`.
 
 1. Conventional Commits unter `packages/<x>/**` bumpen das jeweilige Paket.
 2. Merge der Release-PR → Tag `<component>-vX.Y.Z` (z. B. `toolkit-v0.1.1`).
