@@ -1,0 +1,45 @@
+{
+  "name": "@real-life/json-connector",
+  "version": "0.1.0",
+  "description": "Read-only connector for JSON documents over HTTP: items and users in the rls-items/1 format, reloaded on demand or on an interval.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/real-life-org/real-life-stack.git",
+    "directory": "packages/json-connector"
+  },
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "development": "./src/index.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@real-life/data-interface": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "~5.7.2",
+    "vitest": "^4.1.0"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      }
+    }
+  }
+}
