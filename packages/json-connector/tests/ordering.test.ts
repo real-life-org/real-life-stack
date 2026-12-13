@@ -344,6 +344,31 @@ describe("no app code after the end of a request (review #664)", () => {
     expect(open.response?.bodyUsed).toBe(false)
   })
 
+  it.each([
+    ["dispose", async (c: JsonConnector) => { await c.dispose() }],
+    ["the timeout", async (_c: JsonConnector) => { await vi.advanceTimersByTimeAsync(1_000) }],
+  ])("after %s no further piece of the body is pulled (review #664, round 2)", async (_name, end) => {
+    const c = connect({ timeoutMs: 1_000 })
+    await c.init()
+    const gates: (() => void)[] = []
+    const paced: { pulls: number; cancelled?: boolean; next: () => Promise<void> } = { pulls: 0, next: () => new Promise<void>((resolve) => gates.push(resolve)) }
+    http.reply(URL_A, { ...json(doc(item("one"), item("two"))), chunkBytes: 8, paced })
+    await settle()
+    gates.shift()?.()
+    await settle()
+    const before = paced.pulls
+    expect(before).toBeGreaterThan(0)
+    await end(c)
+    await settle()
+    // The reader is released at once, not only when the next piece arrives.
+    expect(paced.cancelled).toBe(true)
+    while (gates.length > 0) {
+      gates.shift()?.()
+      await settle()
+    }
+    expect(paced.pulls).toBe(before)
+  })
+
   it("a timeout while the body arrives keeps the transform from running", async () => {
     const transform = vi.fn((raw: unknown) => raw)
     const c = connect({ timeoutMs: 1_000, sources: [{ id: "a", url: URL_A, transform }] })

@@ -15,6 +15,8 @@ export interface Reply {
   failWith?: { value: unknown }
   /** The body arrives only once this promise resolves. */
   bodyGate?: Promise<void>
+  /** Deliver one piece per pull, each after this promise resolves; count the pulls. */
+  paced?: { next: () => Promise<void>; pulls: number; cancelled?: boolean }
 }
 
 export interface RecordedRequest {
@@ -113,6 +115,8 @@ function toResponse(reply: Reply): Response {
   const chunk = reply.chunkBytes
   const stream = bytes === null
     ? null
+    : reply.paced
+    ? pacedStream(bytes, chunk ?? 1, reply.paced)
     : new ReadableStream<Uint8Array>({
       async pull(controller) {
         await reply.bodyGate
@@ -123,6 +127,25 @@ function toResponse(reply: Reply): Response {
       },
     })
   return new Response(stream, { status, headers: reply.headers })
+}
+
+function pacedStream(bytes: Uint8Array, step: number, paced: { next: () => Promise<void>; pulls: number; cancelled?: boolean }): ReadableStream<Uint8Array> {
+  let at = 0
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      paced.pulls++
+      await paced.next()
+      if (at >= bytes.byteLength) {
+        controller.close()
+        return
+      }
+      controller.enqueue(bytes.slice(at, at + step))
+      at += step
+    },
+    cancel() {
+      paced.cancelled = true
+    },
+  }, { highWaterMark: 0 })
 }
 
 /** Let pending promises, stream reads and the connector's notification run. */

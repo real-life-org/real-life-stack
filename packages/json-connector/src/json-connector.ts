@@ -352,7 +352,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
       // i18n-exempt: technical detail for developers; an app words the error by its kind
       return { kind: "error", error: { kind: "http", message: `HTTP status ${response.status}`, httpStatus: response.status } }
     }
-    const body = await readBody(response, this.#maxBytes)
+    const body = await readBody(response, this.#maxBytes, signal)
     if (!body.ok) return body.outcome
     if (signal.aborted) return failure("network", "request aborted")
     let raw: unknown
@@ -747,12 +747,18 @@ function validatorsOf(response: Response): Validators {
 
 type Body = { ok: true; text: string } | { ok: false; outcome: Outcome }
 
-/** Reads the body and counts its bytes as they arrive; stops past `maxBytes`. */
-async function readBody(response: Response, maxBytes: number): Promise<Body> {
+/**
+ * Reads the body and counts its bytes as they arrive; stops past
+ * `maxBytes`. At the timeout or dispose it releases the reader, so no
+ * further piece is pulled.
+ */
+async function readBody(response: Response, maxBytes: number, signal: AbortSignal): Promise<Body> {
   const chunks: Uint8Array[] = []
   let total = 0
   if (response.body) {
     const reader = response.body.getReader()
+    const release = () => { void reader.cancel().catch(() => {}) }
+    signal.addEventListener("abort", release, { once: true })
     try {
       for (;;) {
         const { done, value } = await reader.read()
@@ -766,6 +772,8 @@ async function readBody(response: Response, maxBytes: number): Promise<Body> {
       }
     } catch (cause) {
       return { ok: false, outcome: failure("network", `reading the response failed: ${describe(cause)}`) }
+    } finally {
+      signal.removeEventListener("abort", release)
     }
   }
   const bytes = new Uint8Array(total)
