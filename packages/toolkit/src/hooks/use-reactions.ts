@@ -289,7 +289,7 @@ export interface ReactionUser {
 
 /** Return value of useReactionUsers hook. */
 export interface UseReactionUsersResult {
-  /** Users who reacted, sorted reverse chronologically. */
+  /** Users who reacted, in the connector's order: newest first (reaktivitaet.md §8). */
   data: ReactionUser[]
   /** Whether the data is still loading. */
   isLoading: boolean
@@ -329,19 +329,16 @@ export function useReactionUsers(itemId: string, emojiFilter?: string): UseReact
         if (cancelled) return
 
         // Same rule as the pills: only reactions, whatever else points with reactsTo.
+        // Kept in the connector's order (newest first, reaktivitaet.md §8), so
+        // the pill and the list name the same person first.
         const reactions = reactionItems.filter(isReaction)
         const filtered = emojiFilter
           ? reactions.filter((r: Item) => (r.data as { emoji?: string }).emoji === emojiFilter)
           : reactions
 
-        // Sort reverse chronologically
-        const sorted = [...filtered].sort(
-          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-        )
-
         // Resolve user info
         const resolvedUsers: Array<{ user: ReactionUser; item: Item }> = await Promise.all(
-          sorted.map(async (r) => {
+          filtered.map(async (r) => {
             let displayName = r.createdBy
             let avatarUrl: string | undefined
 

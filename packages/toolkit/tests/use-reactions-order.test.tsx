@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it } from "vitest"
 import type { Item } from "@real-life/data-interface"
 import { MockConnector } from "@real-life/mock-connector"
 import { ConnectorProvider } from "../src/hooks/connector-context"
+import { CommentSection } from "../src/components/comments/comment-section"
+import { useComments, useReplies, type UseCommentsResult, type UseRepliesResult } from "../src/hooks/use-comments"
 import { useReactions, useReactionUsers, type UseReactionsResult, type UseReactionUsersResult } from "../src/hooks/use-reactions"
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -245,4 +247,62 @@ describe("an old own reaction stored under the full class IRI (as master did, it
       expect(pills(view)).toEqual(click === "👍" ? [] : ["❤️1*"])
     })
   }
+})
+
+describe("lists from relation queries keep the shared order (unreadable createdAt counts as oldest)", () => {
+  // "2030-01-01" is a date, not an instant (spec 02): oldest, however late the date.
+  const DATE_ONLY = "2030-01-01"
+  const INSTANT = "2026-01-01T00:00:00Z"
+
+  it("the reaction users come in the connector's order, not re-sorted by new Date()", async () => {
+    const view = await mountReactions([
+      reaction("r-date", "👍", "a", DATE_ONLY),
+      reaction("r-instant", "👍", "b", INSTANT),
+    ])
+    cleanup = view.unmount
+    const fromConnector = (await view.connector.getRelatedItems(POST, "reactsTo", { direction: "to" })).map((r) => r.createdBy)
+    expect(fromConnector).toEqual(["b", "a"])
+    expect(view.users().data.map((u) => u.id)).toEqual(fromConnector)
+  })
+
+  it("comments and replies, oldest first on purpose, are the exact reverse of that order", async () => {
+    const comment = (id: string, by: string, createdAt: string, replyTo?: string): Item =>
+      ({ id, type: "comment", createdAt, createdBy: by, data: { content: id, ...(replyTo ? { replyTo } : {}) },
+         relations: [{ predicate: "commentOn", target: `item:${POST}` }] }) as Item
+    const view = await mountReactions([
+      comment("c-date", "a", DATE_ONLY),
+      comment("c-instant", "b", INSTANT),
+      comment("r-date", "a", DATE_ONLY, "c-instant"),
+      comment("r-instant", "b", INSTANT, "c-instant"),
+    ])
+    cleanup = view.unmount
+    let comments: UseCommentsResult | null = null
+    let replies: UseRepliesResult | null = null
+    const Probe = () => {
+      comments = useComments(POST)
+      replies = useReplies(POST, "c-instant")
+      return null
+    }
+    const host = document.createElement("div")
+    const root = createRoot(host)
+    await act(async () => {
+      root.render(createElement(ConnectorProvider, { connector: view.connector as never }, createElement(Probe)))
+    })
+    await view.settle()
+    expect(comments!.data.map((c) => c.item.id)).toEqual(["c-date", "c-instant"])
+    expect(replies!.data.map((c) => c.item.id)).toEqual(["r-date", "r-instant"])
+    await act(async () => root.unmount())
+
+    // The comment section builds its reply lists itself: same order.
+    const sectionHost = document.createElement("div")
+    const section = createRoot(sectionHost)
+    await act(async () => {
+      section.render(createElement(ConnectorProvider, { connector: view.connector as never }, createElement(CommentSection, { itemId: POST, hideInput: true })))
+    })
+    await view.settle()
+    const text = sectionHost.textContent ?? ""
+    expect(text).toContain("r-date")
+    expect(text.indexOf("r-date")).toBeLessThan(text.indexOf("r-instant"))
+    await act(async () => section.unmount())
+  })
 })

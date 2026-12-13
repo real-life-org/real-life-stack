@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { compareNewestFirst } from "@real-life/data-interface"
 import { cn } from "@/lib/utils"
 import { useComments } from "@/hooks/use-comments"
 import type { CommentWithAuthor } from "@/hooks/use-comments"
@@ -83,7 +84,8 @@ export function CommentSection({
       map.set(replyToId, list)
     }
     for (const list of map.values()) {
-      list.sort((a, b) => new Date(a.item.createdAt).getTime() - new Date(b.item.createdAt).getTime())
+      // Oldest first on purpose: the exact reverse of the shared order.
+      list.sort((a, b) => compareNewestFirst(b.item, a.item))
     }
     return map
   }, [allComments, authors, marks])
