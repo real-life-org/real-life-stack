@@ -19,8 +19,8 @@ import { useReactions, type UseReactionsResult } from "../src/hooks/use-reaction
 const ME = "me"
 const POST = "post-1"
 
-const reaction = (id: string, emoji: string, by: string, createdAt: string): Item =>
-  ({ id, type: "reaction", createdAt, createdBy: by, data: { emoji },
+const reaction = (id: string, emoji: string, by: string, createdAt: string, type = "reaction"): Item =>
+  ({ id, type, createdAt, createdBy: by, data: { emoji },
      relations: [{ predicate: "reactsTo", target: `item:${POST}` }] }) as Item
 
 async function mountReactions(items: Item[]) {
@@ -109,5 +109,47 @@ describe("useReactions with newest-first related items", () => {
     const left = await view.connector.getRelatedItems(POST, "reactsTo", { direction: "to" })
     expect(left.filter((item) => item.createdBy === ME)).toEqual([])
     expect(view.hook().data.map((r) => `${r.emoji}${r.count}${r.isMyReaction ? "*" : ""}`)).toEqual(["❤️1"])
+  })
+
+  it("leaves an own item of another type that points with reactsTo alone — on taking back and on switching", async () => {
+    for (const click of ["👍", "🎉"]) {
+      const view = await mountReactions([
+        reaction("r-mine", "👍", ME, "2026-01-01T00:00:01.000Z"),
+        reaction("note-mine", "👍", ME, "2026-01-01T00:00:02.000Z", "note"),
+      ])
+      await act(async () => { await view.hook().react(click) })
+      await view.settle()
+
+      const left = await view.connector.getRelatedItems(POST, "reactsTo", { direction: "to" })
+      expect(left.map((item) => item.id)).toContain("note-mine")
+      expect(left.map((item) => item.id)).not.toContain("r-mine")
+      await view.unmount()
+    }
+  })
+
+  it("reports a failed delete among several own reactions and shows what is really left", async () => {
+    const view = await mountReactions([
+      reaction("r-heart", "❤️", ME, "2026-01-01T00:00:01.000Z"),
+      reaction("r-thumb", "👍", ME, "2026-01-01T00:00:02.000Z"),
+      reaction("r-a", "🎉", "a", "2026-01-01T00:00:03.000Z"),
+    ])
+    cleanup = view.unmount
+    const realDelete = view.connector.deleteItem.bind(view.connector)
+    let calls = 0
+    view.connector.deleteItem = async (id: string) => {
+      calls++
+      if (calls === 2) throw new Error("offline")
+      return realDelete(id)
+    }
+    expect(view.hook().data.find((r) => r.isMyReaction)?.emoji).toBe("👍")
+
+    let failure: unknown = null
+    await act(async () => { await view.hook().react("👍").catch((error: unknown) => { failure = error }) })
+    await view.settle()
+
+    expect(failure).toBeInstanceOf(Error)
+    const left = await view.connector.getRelatedItems(POST, "reactsTo", { direction: "to" })
+    expect(left.filter((item) => item.createdBy === ME).map((item) => item.id)).toEqual(["r-heart"])
+    expect(view.hook().data.map((r) => `${r.emoji}${r.count}${r.isMyReaction ? "*" : ""}`)).toEqual(["🎉1", "❤️1*"])
   })
 })

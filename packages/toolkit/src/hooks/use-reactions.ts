@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, startTransition } from "react"
 import type { Item } from "@real-life/data-interface"
-import { isWritable, hasRelations, hasUserLookup, isAuthenticatable, deriveContext } from "@real-life/data-interface"
+import { isWritable, hasRelations, hasUserLookup, isAuthenticatable, deriveContext, hasItemType } from "@real-life/data-interface"
 import { useConnector } from "./connector-context"
 import { standingMark, standingStateCounts, useCanVerifyItems, useItemStandings } from "./use-item-standing"
 
@@ -21,11 +21,22 @@ export interface AggregatedReaction {
   userIds?: string[]
 }
 
+/**
+ * What a reaction is: an item of type `reaction`. `reactsTo` alone does not
+ * make one — the pills count only these, and taking a reaction back deletes
+ * only these.
+ */
+const isReaction = (item: Item) => hasItemType(item, "reaction")
+
 /** Return value of useReactions hook. */
 export interface UseReactionsResult {
   /** Aggregated reactions sorted by count (highest first). */
   data: AggregatedReaction[]
-  /** Set or toggle the current user's reaction. Same emoji = remove, different emoji = switch. */
+  /**
+   * Set or toggle the current user's reaction. Same emoji = remove, different
+   * emoji = switch. Rejects when a write fails, also when only some of several
+   * own reactions could be removed; the pills then show what is really left.
+   */
   react: (emoji: string) => Promise<void>
   /** Whether the hook is loading initial data. */
   isLoading: boolean
@@ -62,7 +73,7 @@ export function useReactions(itemId: string): UseReactionsResult {
   // unsigned) — invalid ones and those still being verified do not.
   const standings = useItemStandings(relatedReactions)
   const reactionItems = useMemo(
-    () => relatedReactions.filter((reaction) => standingStateCounts(standings.get(reaction.id))),
+    () => relatedReactions.filter((reaction) => isReaction(reaction) && standingStateCounts(standings.get(reaction.id))),
     [relatedReactions, standings],
   )
   useEffect(() => {
@@ -162,13 +173,21 @@ export function useReactions(itemId: string): UseReactionsResult {
       }
       // One reaction per user: all own items go, not just one — a leftover
       // would bring the reaction back after the overlay drops.
-      const existingMine = userId ? existingReactions.filter((r) => r.createdBy === userId) : []
+      const existingMine = userId ? existingReactions.filter((r) => isReaction(r) && r.createdBy === userId) : []
       if (latestRef.current !== requestId) return
 
+      // Try every delete; one that fails must not hide the others, and no new
+      // reaction is written on top of a leftover.
+      const failures: unknown[] = []
       for (const mine of existingMine) {
-        await writableConnector.deleteItem(mine.id)
-        if (latestRef.current !== requestId) return
+        await writableConnector.deleteItem(mine.id).catch((error: unknown) => { failures.push(error) })
+        if (latestRef.current !== requestId) break
       }
+      if (failures.length > 0) {
+        const message = `${failures.length} of ${existingMine.length} own reactions could not be removed`
+        throw Object.assign(new Error(message), { failures })
+      }
+      if (latestRef.current !== requestId) return
 
       if (!isSameEmoji) {
         const data = { emoji }
@@ -183,8 +202,10 @@ export function useReactions(itemId: string): UseReactionsResult {
           setPending((current) => (current && current.emoji === emoji ? { ...current, writtenId: written.id } : current))
         }
       }
-    } catch {
+    } catch (error) {
+      // The overlay drops, so the pills show the stored state; the caller learns it failed.
       if (latestRef.current === requestId) setPending(null)
+      throw error
     }
   }, [connector, itemId, myReaction, currentUserId])
 
