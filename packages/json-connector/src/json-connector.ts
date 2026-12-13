@@ -863,28 +863,42 @@ function readOptions(options: unknown): Config {
   for (const key of Object.keys(given)) {
     if (!OPTION_FIELDS.has(key)) throw new TypeError(`unknown option "${key}"; known: ${[...OPTION_FIELDS].join(", ")}`)
   }
-  const fetchGiven = given.fetch
+  const fetchGiven = ownField(given, "fetch")
   if (fetchGiven !== undefined && typeof fetchGiven !== "function") throw new TypeError("fetch must be a function")
   return Object.freeze({
-    sources: readSources(given.sources),
+    sources: readSources(ownField(given, "sources")),
     fetch: fetchGiven as typeof fetch | undefined,
-    maxBytes: integerIn(given.maxBytes, "maxBytes", 1, Number.MAX_SAFE_INTEGER) ?? DEFAULT_MAX_BYTES,
-    timeoutMs: integerIn(given.timeoutMs, "timeoutMs", 1, MAX_TIMER_MS) ?? DEFAULT_TIMEOUT_MS,
+    maxBytes: integerIn(ownField(given, "maxBytes"), "maxBytes", 1, Number.MAX_SAFE_INTEGER) ?? DEFAULT_MAX_BYTES,
+    timeoutMs: integerIn(ownField(given, "timeoutMs"), "timeoutMs", 1, MAX_TIMER_MS) ?? DEFAULT_TIMEOUT_MS,
   })
 }
 
 /**
- * Only plain objects: a field from a prototype (a class instance, an
- * object made with Object.create) would pass the check of own fields and
- * still be read. Lists are checked with Array.isArray.
+ * Only plain objects: no prototype, or Object.prototype of some realm (here
+ * or in an iframe). A class instance, Object.create(defaults) or a longer
+ * chain is refused, also when the defaults object itself has no prototype:
+ * its fields would be inherited, not own.
  */
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false
   if (Object.prototype.toString.call(value) !== "[object Object]") return false
   const prototype: unknown = Object.getPrototypeOf(value)
-  // No prototype, or the root prototype of its realm: Object.prototype here
-  // or in an iframe. A class instance or Object.create(x) has one more step.
-  return prototype === null || Object.getPrototypeOf(prototype) === null
+  return prototype === null || isObjectPrototype(prototype)
+}
+
+/** Object.prototype of a realm: no prototype of its own, and its own constructor is Object of that realm. */
+function isObjectPrototype(prototype: unknown): boolean {
+  if (typeof prototype !== "object" || prototype === null || Object.getPrototypeOf(prototype) !== null) return false
+  const constructor: unknown = Object.getOwnPropertyDescriptor(prototype, "constructor")?.value
+  return typeof constructor === "function" && constructor.name === "Object" && constructor.prototype === prototype
+}
+
+/**
+ * The one way a field of the configuration is read: once, and only as the
+ * object's own field. A field that is only inherited counts as not set.
+ */
+function ownField(object: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(object, key) ? object[key] : undefined
 }
 
 function readSources(value: unknown): readonly SourceConfig[] {
@@ -902,7 +916,11 @@ function readSources(value: unknown): readonly SourceConfig[] {
     if (source === undefined || source === null) throw new TypeError(`sources[${index}] is missing`)
     if (!isPlainObject(source)) throw new TypeError(`sources[${index}] must be a plain object`)
     const given = source
-    const { id, url, transform, intervalMs, timeoutMs } = given
+    const id = ownField(given, "id")
+    const url = ownField(given, "url")
+    const transform = ownField(given, "transform")
+    const intervalMs = ownField(given, "intervalMs")
+    const timeoutMs = ownField(given, "timeoutMs")
     if (typeof id !== "string" || id === "") throw new TypeError(`sources[${index}].id must be a non-empty string`)
     const name = `sources[${index}] ("${id}")`
     for (const key of Object.keys(given)) {

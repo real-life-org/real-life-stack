@@ -196,3 +196,39 @@ describe("review #664, round 9", () => {
     expect(() => new JsonConnector(foreignClass as never)).toThrow(TypeError)
   })
 })
+
+describe("only own fields, only root prototypes (issue #674)", () => {
+  const nullDefaults = (fields: Record<string, unknown>) => Object.assign(Object.create(null), fields)
+
+  it("refuses a source that inherits url from a prototype-less defaults object", () => {
+    const defaults = nullDefaults({ url: "/default" })
+    const source = Object.assign(Object.create(defaults), { id: "one" })
+    const fetch = new FakeHttp().fetch
+    expect(() => new JsonConnector({ sources: [source], fetch } as never)).toThrow(TypeError)
+    expect(() => new JsonConnector({ sources: [source], fetch } as never)).toThrow("sources[0] must be a plain object")
+  })
+
+  it("refuses options that inherit a field from a prototype-less defaults object", () => {
+    const defaults = nullDefaults({ timeoutMs: 1000 })
+    const options = Object.assign(Object.create(defaults), { sources: [{ id: "a", url: URL_A }], fetch: new FakeHttp().fetch })
+    expect(() => new JsonConnector(options as never)).toThrow("options must be a plain object")
+  })
+
+  it("refuses a chain of several prototypes", () => {
+    const top = nullDefaults({ url: "/default" })
+    const middle = Object.create(top)
+    const source = Object.assign(Object.create(middle), { id: "one", url: URL_A })
+    expect(make({ sources: [source] })).toThrow("sources[0] must be a plain object")
+  })
+
+  it("still accepts plain objects, Object.create(null) and frozen objects", async () => {
+    const http = new FakeHttp()
+    http.serve(URL_A, json({ format: "rls-items/1", items: [] }))
+    const source = Object.freeze(Object.assign(Object.create(null), { id: "a", url: URL_A }))
+    const options = Object.freeze(Object.assign(Object.create(null), { sources: Object.freeze([source]), fetch: http.fetch }))
+    connector = new JsonConnector(options as never)
+    await connector.init()
+    await expect(connector.getItems()).resolves.toEqual([])
+    expect(http.requests.map((r) => r.url)).toEqual([URL_A])
+  })
+})
