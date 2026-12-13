@@ -507,6 +507,19 @@ describe("instantOf / compareInstants", () => {
     expect(performance.now() - started).toBeLessThan(1_000)
   }, 60_000)
 
+  it("compares a short and a very long fraction without padding the short one", () => {
+    // Normalised fractions compare as plain strings: "1" vs "1000…0001" is
+    // decided at the second digit. Padding the short one to the long one's
+    // length would cost a million characters per comparison.
+    const short = instantOf("2026-01-02T00:00:00.1Z")!
+    const long = instantOf(`2026-01-02T00:00:00.1${"0".repeat(1_000_000)}1Z`)!
+    const started = performance.now()
+    for (let round = 0; round < 5_000; round++) {
+      expect(compareInstants(short, long)).toBeLessThan(0)
+    }
+    expect(performance.now() - started).toBeLessThan(1_000)
+  }, 120_000)
+
   it("is null for anything that is not an RFC 3339 date-time", () => {
     for (const value of ["", "2026-01-02", "2026-02-30T00:00:00Z", "2026-01-02T24:00:00Z", "2026-01-02T00:00:00", "nonsense", 42]) {
       expect(instantOf(value)).toBeNull()
