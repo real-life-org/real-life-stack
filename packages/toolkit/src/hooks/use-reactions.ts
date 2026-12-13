@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, startTransition } from "react"
 import type { Item } from "@real-life/data-interface"
-import { isWritable, hasRelations, hasUserLookup, isAuthenticatable, deriveContext, isReaction } from "@real-life/data-interface"
+import { isWritable, hasRelations, hasUserLookup, isAuthenticatable, deriveContext, hasItemType } from "@real-life/data-interface"
 import { useConnector } from "./connector-context"
 import { standingMark, standingStateCounts, useCanVerifyItems, useItemStandings } from "./use-item-standing"
 
@@ -21,9 +21,25 @@ export interface AggregatedReaction {
   userIds?: string[]
 }
 
-// What a reaction is: `isReaction` from data-interface — an item of class
-// `reaction` in any spelling. `reactsTo` alone does not make one: the pills,
-// the reaction users and taking a reaction back all use this one rule.
+/**
+ * What a reaction is: an item of type `reaction`. `reactsTo` alone does not
+ * make one — the pills, the reaction users and taking a reaction back all use
+ * this one rule.
+ */
+const isReaction = (item: Item) => hasItemType(item, "reaction")
+
+/**
+ * The full class IRI of a reaction (base/v1). It is NOT resolved to
+ * `reaction` anywhere in the stack yet, so an item stored with it has no
+ * standing and is neither counted nor listed. It is used for one thing only:
+ * taking back or switching one's reaction also deletes such an old own item,
+ * as the hook did before it learned which items are reactions. Not a second
+ * spelling of `isReaction`, and not for counting.
+ */
+const REACTION_CLASS_IRI = "https://real-life-stack.org/vocab/base/v1#Reaction"
+
+/** Own items cleaned up when reacting: reactions, plus old ones stored under the class IRI. */
+const isOwnReactionToClean = (item: Item) => isReaction(item) || (item.type as unknown) === REACTION_CLASS_IRI
 
 /**
  * What went wrong in the last attempt to react (`useReactions().error`).
@@ -201,7 +217,7 @@ export function useReactions(itemId: string): UseReactionsResult {
       }
       // One reaction per user: all own items go, not just one — a leftover
       // would bring the reaction back after the overlay drops.
-      const existingMine = userId ? existingReactions.filter((r) => isReaction(r) && r.createdBy === userId) : []
+      const existingMine = userId ? existingReactions.filter((r) => isOwnReactionToClean(r) && r.createdBy === userId) : []
       if (latestRef.current !== requestId) return
 
       // Try every delete; one that fails must not hide the others, and no new
