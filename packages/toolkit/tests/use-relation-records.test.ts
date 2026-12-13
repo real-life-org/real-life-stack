@@ -124,9 +124,23 @@ beforeAll(async () => {
       harness.slots[index] = { deps, value }
       return value
     },
-    useReducer: () => {
-      harness.hookIndex++
-      return [0, () => { harness.rerenders += 1 }]
+    useCallback: <T>(callback: T, deps: readonly unknown[]) => {
+      const index = harness.hookIndex++
+      const previous = harness.slots[index]
+      if (previous && sameDeps(previous.deps, deps)) return previous.value as T
+      harness.slots[index] = { deps, value: callback }
+      return callback
+    },
+    // Wie React: abonniert je `subscribe`-Funktion einmal, meldet eine
+    // Aenderung als neuen Render an und liest den Stand ueber `getSnapshot`.
+    useSyncExternalStore: <T>(subscribe: (onChange: () => void) => () => void, getSnapshot: () => T) => {
+      const index = harness.hookIndex++
+      const previous = harness.slots[index]
+      if (!previous || !sameDeps(previous.deps, [subscribe])) {
+        previous?.cleanup?.()
+        harness.slots[index] = { deps: [subscribe], cleanup: subscribe(() => { harness.rerenders += 1 }) }
+      }
+      return getSnapshot()
     },
     useEffect: (effect: () => void | (() => void), deps: readonly unknown[]) => {
       const index = harness.hookIndex++
