@@ -46,3 +46,20 @@ describe("VoteBar without voting rights", () => {
     expect(text).toBe("")
   })
 })
+
+/**
+ * Solange die Stimmen laden (`isLoading`, aus `loaded` des Observables), zeigt
+ * die Leiste keine Zahlen: „0 · 0 · 0" waere eine Behauptung ueber einen
+ * Bestand, der noch nicht gelesen ist (Spec 02, Observable, Regel 3).
+ */
+describe("VoteBar while votes load", () => {
+  it("shows the buttons with their counts once loaded", async () => {
+    const text = await render({ data: summary({}), vote: async () => {}, isLoading: false, canVote: true })
+    expect(text).toBe("0000 Stimmen")
+  })
+
+  it("shows no counts while loading, even with voting rights", async () => {
+    const text = await render({ data: summary({}), vote: async () => {}, isLoading: true, canVote: true })
+    expect(text).toBe("")
+  })
+})

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, startTransition } from "react"
+import { useCallback, useEffect, useMemo, useReducer, useState, startTransition } from "react"
 import type { Item, RelatedItemsOptions } from "@real-life/data-interface"
 import { isWritable, hasRelations, hasUserLookup, isAuthenticatable, deriveContext } from "@real-life/data-interface"
 import { useOptionalConnector, useConnector } from "./connector-context"
@@ -80,7 +80,11 @@ export function useComments(itemId: string): UseCommentsResult {
   }, [connector, supportsRelations, itemId, optionsKey])
 
   const [relatedItems, setAllComments] = useState<Item[]>(observable?.current ?? [])
-  const update = useCallback((items: Item[]) => startTransition(() => setAllComments(items)), [])
+  // `markLoaded` meldet sich mit demselben Wert — der State bliebe gleich und
+  // React wuerde nicht neu rendern. Der Zaehler erzwingt es, damit `isLoading`
+  // den Wechsel „laedt" → „geladen und leer" sieht (wie `useItems`).
+  const [, rerender] = useReducer((n: number) => n + 1, 0)
+  const update = useCallback((items: Item[]) => startTransition(() => { setAllComments(items); rerender() }), [])
 
   useEffect(() => {
     if (!observable) {
@@ -88,6 +92,7 @@ export function useComments(itemId: string): UseCommentsResult {
       return
     }
     setAllComments(observable.current)
+    rerender()
     return observable.subscribe(update)
   }, [observable, update])
 
@@ -209,7 +214,9 @@ export function useComments(itemId: string): UseCommentsResult {
     allComments,
     marks,
     authors: resolvedAuthors,
-    isLoading: false,
+    // Aus `loaded` des Observables, nicht „Liste leer" (Spec 02, Observable,
+    // Regel 4); ohne RelationCapable gibt es nichts zu laden.
+    isLoading: observable?.loaded === false,
     canComment,
     createComment,
   }

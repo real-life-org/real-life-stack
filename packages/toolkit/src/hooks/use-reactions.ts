@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, startTransition } from "react"
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, startTransition } from "react"
 import type { Item } from "@real-life/data-interface"
 import { isWritable, hasRelations, hasUserLookup, isAuthenticatable, deriveContext } from "@real-life/data-interface"
 import { useConnector } from "./connector-context"
@@ -65,10 +65,14 @@ export function useReactions(itemId: string): UseReactionsResult {
     () => relatedReactions.filter((reaction) => standingStateCounts(standings.get(reaction.id))),
     [relatedReactions, standings],
   )
+  // Neu rendern auch, wenn nur `loaded` kippt (`markLoaded` meldet denselben
+  // Wert) — sonst bliebe `isLoading` stehen (wie `useItems`).
+  const [, rerender] = useReducer((n: number) => n + 1, 0)
   useEffect(() => {
     if (!relatedObservable) return
     setReactionItems(relatedObservable.current)
-    return relatedObservable.subscribe((items) => startTransition(() => setReactionItems(items)))
+    rerender()
+    return relatedObservable.subscribe((items) => startTransition(() => { setReactionItems(items); rerender() }))
   }, [relatedObservable])
 
   const [currentUserId, setCurrentUserId] = useState<string | undefined>(undefined)
@@ -194,7 +198,9 @@ export function useReactions(itemId: string): UseReactionsResult {
   return {
     data: reactions,
     react,
-    isLoading: relatedObservable === null,
+    // Aus `loaded` des Observables (Spec 02, Observable, Regel 4); ohne
+    // RelationCapable gibt es nichts zu laden.
+    isLoading: relatedObservable?.loaded === false,
     canReact,
   }
 }

@@ -56,7 +56,7 @@ const DOT_CLASSES: Record<VoteValue, string> = {
  */
 export function VoteBar({ statementId, className }: VoteBarProps) {
   const { t } = useI18n()
-  const { data: summary, vote, canVote } = useVotes(statementId)
+  const { data: summary, vote, canVote, isLoading } = useVotes(statementId)
   // Votes are transparent: the tooltip names who voted how (resonance.md).
   const { data: voters } = useVoteUsers(statementId, summary.total > 0)
 
@@ -81,6 +81,9 @@ export function VoteBar({ statementId, className }: VoteBarProps) {
   // non-participation: „N ohne Stimme" is evaluation information in its own
   // right, also for readers without voting rights (resonance.md → Auswertung).
   if (summary.total === 0 && !canVote && !(summary.noVote && summary.noVote > 0)) return null
+  // Solange der Bestand nicht gelesen ist, keine Zahlen: „0" waere eine
+  // Behauptung ueber Stimmen, die noch nicht da sind (Spec 02, Observable).
+  if (isLoading) return null
 
   return (
     // Voting is its own interaction — it must never bubble into the card's

@@ -182,10 +182,13 @@ export function useVotes(statementId: string): UseVotesResult {
     [canRead, connector, statementId],
   )
   const [records, setRecords] = useState<RelationRecord[]>(recordsObservable?.current ?? [])
+  // Neu rendern auch, wenn nur `loaded` kippt (`markLoaded` meldet denselben Wert).
+  const [, setTick] = useState(0)
   useEffect(() => {
     if (!recordsObservable) return
     setRecords(recordsObservable.current)
-    return recordsObservable.subscribe((next) => startTransition(() => setRecords(next)))
+    setTick((n) => n + 1)
+    return recordsObservable.subscribe((next) => startTransition(() => { setRecords(next); setTick((n) => n + 1) }))
   }, [recordsObservable])
 
   const [currentUserId, setCurrentUserId] = useState<string | undefined>(undefined)
@@ -317,7 +320,9 @@ export function useVotes(statementId: string): UseVotesResult {
     return next
   }, [performVote])
 
-  return { data: summary, vote, isLoading: recordsObservable === null, canVote }
+  // Aus `loaded` des Observables (Spec 02, Observable, Regel 4); ohne
+  // RelationRecordCapable gibt es nichts zu laden.
+  return { data: summary, vote, isLoading: recordsObservable?.loaded === false, canVote }
 }
 
 /** Voter entry for the transparent voter list — votes are transparent by design. */
@@ -355,10 +360,13 @@ export function useVoteUsers(statementId: string, enabled = true): UseVoteUsersR
     [enabled, canRead, connector, statementId],
   )
   const [records, setRecords] = useState<RelationRecord[]>(recordsObservable?.current ?? [])
+  // Neu rendern auch, wenn nur `loaded` kippt (`markLoaded` meldet denselben Wert).
+  const [, setTick] = useState(0)
   useEffect(() => {
     if (!recordsObservable) return
     setRecords(recordsObservable.current)
-    return recordsObservable.subscribe((next) => startTransition(() => setRecords(next)))
+    setTick((n) => n + 1)
+    return recordsObservable.subscribe((next) => startTransition(() => { setRecords(next); setTick((n) => n + 1) }))
   }, [recordsObservable])
 
   const verifiedRecords = useVerifiedRelationRecords(records)
@@ -404,5 +412,7 @@ export function useVoteUsers(statementId: string, enabled = true): UseVoteUsersR
     return () => { cancelled = true }
   }, [connector, recordsObservable, votes])
 
-  return { data: users, isLoading }
+  // Erst geladen, wenn auch die Stimmen gelesen sind — nicht schon, wenn die
+  // Namen zu einer noch leeren Liste aufgeloest sind.
+  return { data: users, isLoading: isLoading || recordsObservable?.loaded === false }
 }
