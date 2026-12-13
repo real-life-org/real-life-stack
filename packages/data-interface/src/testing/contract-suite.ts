@@ -16,7 +16,7 @@
  * vitest is a peer of the consuming test runner, never a runtime dependency.
  */
 import { describe, expect, it } from "vitest"
-import type { DataInterface, Item, RelationRecord } from "../index.js"
+import type { DataInterface, Item, Observable, RelationRecord } from "../index.js"
 import {
   deriveRelationRecordId,
   hasClaimVerification,
@@ -897,23 +897,37 @@ export function describeDataInterfaceContract(name: string, harness: ContractHar
         })
       })
 
+      // Ein Observable, das ungeladen startet, MUSS den Abschluss des ersten
+      // Lesens melden — auch bei leerem Ergebnis. Ob es zu FRUEH „geladen“
+      // meldet, laesst sich ohne Kontrolle ueber den Lesezeitpunkt nicht von
+      // aussen pruefen; das gehoert in die connector-eigenen Tests.
+      const ladeMeldung = async (observable: Observable<unknown>) => {
+        if (observable.loaded !== false) return
+        // Sofort abonnieren; wird `loaded` wahr, MUSS eine Meldung es tragen.
+        const b = beobachte(observable, () => null)
+        // Zwischen Lesen und Abo schon geladen: dann ist keine Meldung mehr
+        // zu erwarten, der Fall laesst sich hier nicht pruefen.
+        if (observable.loaded !== false && b.meldungen() === 0) {
+          b.ende()
+          return
+        }
+        try {
+          await b.bisGemeldet((stand) => stand.loaded)
+        } finally {
+          b.ende()
+        }
+      }
+
       it("a pure loaded change is reported (where an observable starts unloaded)", async () => {
         await withConnector(async ({ connector }) => {
-          const observable = connector.observe({ type: unique("ct-loaded") })
-          if (observable.loaded !== false) return
-          // Sofort abonnieren; wird `loaded` wahr, MUSS eine Meldung es tragen.
-          const b = beobachte(observable, () => null)
-          // Zwischen Lesen und Abo schon geladen: dann ist keine Meldung mehr
-          // zu erwarten, der Fall laesst sich hier nicht pruefen.
-          if (observable.loaded !== false && b.meldungen() === 0) {
-            b.ende()
-            return
-          }
-          try {
-            await b.bisGemeldet((stand) => stand.loaded)
-          } finally {
-            b.ende()
-          }
+          await ladeMeldung(connector.observe({ type: unique("ct-loaded") }))
+        })
+      })
+
+      it("observeRelatedItems: the end of the first read is reported, also when empty (where it starts unloaded)", async () => {
+        await withConnector(async ({ connector }) => {
+          if (!hasRelations(connector)) return
+          await ladeMeldung(connector.observeRelatedItems(unique("ct-related-loaded"), "commentOn", { direction: "to" }))
         })
       })
     })
