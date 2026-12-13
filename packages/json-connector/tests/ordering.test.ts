@@ -391,6 +391,45 @@ describe("conditional requests", () => {
     await next
   })
 
+  it("a 304 for a state that is no longer the held one loads again, without validators (review #664)", async () => {
+    const c = connect({ sources: [{ id: "a", url: URL_A }, { id: "b", url: URL_B }] })
+    await c.init()
+    http.reply(URL_A, json(doc(item("x"))))
+    http.reply(URL_B, json(doc(item("b1")), { etag: '"v1"' }))
+    await settle()
+    await answered(c, json(doc(item("b1"), item("x")), { etag: '"v2"' }), "b", URL_B)
+    // B asks with v1 while A frees x and B's v2 becomes the held state.
+    const asking = c.refresh("b")
+    const [sent] = http.requestsTo(URL_B, true)
+    expect(sent.headers.get("if-none-match")).toBe('"v1"')
+    await answered(c, json(doc()), "a")
+    expect((await c.getItems()).map((i) => `${i._source}:${i.id}`)).toEqual(["b:b1", "b:x"])
+    http.replyTo(sent, { status: 304 })
+    await settle()
+    const [again] = http.requestsTo(URL_B, true)
+    expect(again).toBeDefined()
+    expect(again.headers.has("if-none-match")).toBe(false)
+    http.replyTo(again, json(doc(item("b1")), { etag: '"v1"' }))
+    await asking
+    await settle()
+    expect((await c.getItems()).map((i) => `${i._source}:${i.id}`)).toEqual(["b:b1"])
+    expect(c.observeSourceStatus().current[1]).toMatchObject({ state: "ok" })
+  })
+
+  it("a 304 when no validator was sent is an error and drops nothing (review #664)", async () => {
+    const c = connect({ sources: [{ id: "a", url: URL_A }, { id: "b", url: URL_B }] })
+    await c.init()
+    http.reply(URL_A, json(doc(item("x"))))
+    http.reply(URL_B, json(doc(item("b1"))))
+    await settle()
+    await answered(c, json(doc(item("b1"), item("x"))), "b", URL_B)
+    await answered(c, { status: 304 }, "b", URL_B)
+    expect(http.requestsTo(URL_B)[2].headers.has("if-none-match")).toBe(false)
+    expect(c.observeSourceStatus().current[1]).toMatchObject({ state: "stale", error: { kind: "http", httpStatus: 304 } })
+    await answered(c, json(doc()), "a")
+    expect((await c.getItems()).map((i) => `${i._source}:${i.id}`)).toEqual(["b:b1", "b:x"])
+  })
+
   it("a 304 without a state it holds is an error", async () => {
     const c = connect()
     await c.init()

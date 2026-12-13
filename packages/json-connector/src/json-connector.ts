@@ -65,7 +65,8 @@ type Claims = { items: Map<string, Runtime>; users: Map<string, { key: string; o
 
 type Outcome =
   | { kind: "document"; document: Checked }
-  | { kind: "not-modified" }
+  /** `confirms`: the held state whose validators the request sent, or null when it sent none. */
+  | { kind: "not-modified"; confirms: Prepared | null }
   | { kind: "error"; error: SourceError }
 
 interface Runtime {
@@ -243,15 +244,20 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
   #load(source: Runtime): Promise<void> {
     if (this.#disposed) return Promise.resolve()
     if (source.inflight) return source.inflight.done
-    const controller = new AbortController()
     if (source.timer !== null) clearTimeout(source.timer)
     source.timer = null
-    const done = this.#fetchDocument(source, controller).then((outcome) => {
-      this.#commit(source, outcome)
+    const inflight = { controller: new AbortController(), done: Promise.resolve() }
+    source.inflight = inflight
+    inflight.done = (async () => {
+      let conditional = true
+      // A 304 for a state that is no longer held asks once more, without validators.
+      while (this.#commit(source, await this.#fetchDocument(source, inflight.controller, conditional)) === "reload") {
+        inflight.controller = new AbortController()
+        conditional = false
+      }
       this.#plan(source)
-    })
-    source.inflight = { controller, done }
-    return done
+    })()
+    return inflight.done
   }
 
   /** Plans the next interval request, counted from the end of the last one. */
@@ -276,7 +282,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
   }
 
   /** One request, ended by its answer, the timeout or dispose. Never rejects. */
-  async #fetchDocument(source: Runtime, controller: AbortController): Promise<Outcome> {
+  async #fetchDocument(source: Runtime, controller: AbortController, conditional: boolean): Promise<Outcome> {
     const timer = setTimeout(() => controller.abort(new DOMException("timeout", "TimeoutError")), this.#timeoutMs)
     const stopped = new Promise<Outcome>((resolve) => {
       const onAbort = () => resolve(failure("network", abortMessage(controller.signal.reason, this.#timeoutMs)))
@@ -284,22 +290,26 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
       else controller.signal.addEventListener("abort", onAbort, { once: true })
     })
     try {
-      return await Promise.race([this.#request(source, controller.signal), stopped])
+      return await Promise.race([this.#request(source, controller.signal, conditional), stopped])
     } finally {
       clearTimeout(timer)
     }
   }
 
-  async #request(source: Runtime, signal: AbortSignal): Promise<Outcome> {
+  async #request(source: Runtime, signal: AbortSignal, conditional: boolean): Promise<Outcome> {
+    // The 304 answers exactly what was sent: remember which state that was.
+    const sent = conditional ? source.held : null
+    const headers = conditionalHeaders(sent?.validators)
+    const confirms = Object.keys(headers).length > 0 ? sent : null
     let response: Response
     try {
-      response = await this.#fetch(source.url, { signal, headers: conditionalHeaders(source.held?.validators) })
+      response = await this.#fetch(source.url, { signal, headers })
     } catch (cause) {
       return failure("network", `request failed: ${describe(cause)}`)
     }
     if (response.status === 304) {
       void response.body?.cancel().catch(() => {})
-      return { kind: "not-modified" }
+      return { kind: "not-modified", confirms }
     }
     if (response.status !== 200) {
       void response.body?.cancel().catch(() => {})
@@ -332,10 +342,12 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
    * The one place where an answer changes the state, reached once per
    * request: the race in #fetchDocument ends it by its answer, the timeout
    * or dispose, whichever comes first, and a later answer reaches nothing.
-   * Only then can the next request of the source start.
+   * Only then can the next request of the source start. Answers "reload"
+   * when a 304 confirmed a state that is no longer the held one.
    */
-  #commit(source: Runtime, outcome: Outcome): void {
-    if (this.#disposed) return
+  #commit(source: Runtime, outcome: Outcome): "done" | "reload" {
+    if (this.#disposed) return "done"
+    if (outcome.kind === "not-modified" && outcome.confirms !== null && outcome.confirms !== source.held) return "reload"
     // Whether the first load was over before this answer (#choose).
     const settled = this.#allSettled()
     source.inflight = null
@@ -343,7 +355,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
       source.latest = this.#prepare(source, outcome.document)
       source.lastError = null
     } else if (outcome.kind === "not-modified") {
-      this.#confirm(source)
+      this.#confirm(source, outcome.confirms)
     } else {
       source.lastError = outcome.error
     }
@@ -353,6 +365,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     }
     this.#resolve(settled)
     this.#changed()
+    return "done"
   }
 
   /** Freezes the items of a document; an item with unchanged content keeps its object. */
@@ -371,16 +384,17 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
   }
 
   /**
-   * A 304 answers the validators of the held state: that state is current,
-   * and a newer document that waits is outdated. Without a held state a
-   * 304 answers nothing we asked.
+   * A 304 answers the validators that were sent, for the state that is
+   * still held (#commit): that state is current, and a newer document that
+   * waits is outdated. Without validators sent, a 304 answers nothing we
+   * asked; it is an error and drops nothing.
    */
-  #confirm(source: Runtime): void {
-    if (!source.held) {
-      source.lastError = { kind: "http", message: "HTTP status 304 without a state to confirm", httpStatus: 304 }
+  #confirm(source: Runtime, confirms: Prepared | null): void {
+    if (!confirms) {
+      source.lastError = { kind: "http", message: "HTTP status 304 without validators sent", httpStatus: 304 }
       return
     }
-    source.latest = source.held
+    source.latest = confirms
     source.lastError = null
   }
 
