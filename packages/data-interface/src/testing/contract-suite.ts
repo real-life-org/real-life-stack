@@ -313,7 +313,9 @@ export function describeDataInterfaceContract(name: string, harness: ContractHar
               // oldest" puts "leap" behind it — a reading that accepts second 60 would not.
               stamped("older", "2015-06-30T12:00:00Z", toRoot),
             ])
-            const all = await connector.getRelatedItems(id("root"), p, { direction: "to" })
+            const incoming = await connector.getRelatedItems(id("root"), p, { direction: "to" })
+            expect(ids(incoming)).toEqual(["old", "older", "leap"].map(id))
+            const all = await connector.getRelatedItems(id("root"), p, { direction: "both" })
             expect(ids(all)).toEqual(["old", "older", "leap"].map(id))
           })
         },
