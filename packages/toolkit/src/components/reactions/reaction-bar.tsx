@@ -169,8 +169,7 @@ export function ReactionBar({ itemId, maxVisible = 6, onOpenDetails, className }
   const handleReact = useCallback(
     (emoji: string) => {
       if (!canReact) return
-      // A failed write is visible: the pill falls back to the stored state.
-      react(emoji).catch(() => undefined)
+      react(emoji)
     },
     [canReact, react]
   )

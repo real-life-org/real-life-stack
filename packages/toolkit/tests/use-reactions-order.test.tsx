@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest"
 import type { Item } from "@real-life/data-interface"
 import { MockConnector } from "@real-life/mock-connector"
 import { ConnectorProvider } from "../src/hooks/connector-context"
-import { useReactions, type UseReactionsResult } from "../src/hooks/use-reactions"
+import { useReactions, useReactionUsers, type UseReactionsResult, type UseReactionUsersResult } from "../src/hooks/use-reactions"
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -41,16 +41,19 @@ async function mountReactions(items: Item[]) {
 
   const orders: string[][] = []
   let hook: UseReactionsResult | null = null
-  const Probe = () => {
-    hook = useReactions(POST)
+  let users: UseReactionUsersResult | null = null
+  const Probe = ({ itemId }: { itemId: string }) => {
+    hook = useReactions(itemId)
+    users = useReactionUsers(itemId)
     orders.push(hook.data.map((r) => `${r.emoji}${r.count}${r.isMyReaction ? "*" : ""}`))
     return null
   }
   const host = document.createElement("div")
   const root = createRoot(host)
-  await act(async () => {
-    root.render(createElement(ConnectorProvider, { connector: connector as never }, createElement(Probe)))
+  const show = (itemId: string) => act(async () => {
+    root.render(createElement(ConnectorProvider, { connector: connector as never }, createElement(Probe, { itemId })))
   })
+  await show(POST)
   const settle = async () => {
     for (let round = 0; round < 5; round++) {
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)) })
@@ -61,6 +64,8 @@ async function mountReactions(items: Item[]) {
     connector,
     orders,
     hook: () => hook!,
+    users: () => users!,
+    show,
     settle,
     unmount: () => act(async () => root.unmount()),
   }
@@ -115,8 +120,13 @@ describe("useReactions with newest-first related items", () => {
     for (const click of ["👍", "🎉"]) {
       const view = await mountReactions([
         reaction("r-mine", "👍", ME, "2026-01-01T00:00:01.000Z"),
-        reaction("note-mine", "👍", ME, "2026-01-01T00:00:02.000Z", "note"),
+        reaction("note-mine", "👍", ME, "2026-01-01T00:00:02.000Z", "comment"),
       ])
+      // The comment counts by standing (authorial type) but is not a reaction:
+      // one pill of one, and one row in the details.
+      expect(view.hook().data.map((r) => `${r.emoji}${r.count}`)).toEqual(["👍1"])
+      expect(view.users().data).toHaveLength(1)
+
       await act(async () => { await view.hook().react(click) })
       await view.settle()
 
@@ -127,7 +137,7 @@ describe("useReactions with newest-first related items", () => {
     }
   })
 
-  it("reports a failed delete among several own reactions and shows what is really left", async () => {
+  it("a failed FIRST delete among several own reactions: the rest is still deleted, react() resolves, the error names it", async () => {
     const view = await mountReactions([
       reaction("r-heart", "❤️", ME, "2026-01-01T00:00:01.000Z"),
       reaction("r-thumb", "👍", ME, "2026-01-01T00:00:02.000Z"),
@@ -138,18 +148,55 @@ describe("useReactions with newest-first related items", () => {
     let calls = 0
     view.connector.deleteItem = async (id: string) => {
       calls++
-      if (calls === 2) throw new Error("offline")
+      if (calls === 1) throw new Error("offline")
       return realDelete(id)
     }
     expect(view.hook().data.find((r) => r.isMyReaction)?.emoji).toBe("👍")
+    expect(view.hook().error).toBeNull()
 
-    let failure: unknown = null
-    await act(async () => { await view.hook().react("👍").catch((error: unknown) => { failure = error }) })
+    await act(async () => { await view.hook().react("👍") })
     await view.settle()
 
-    expect(failure).toBeInstanceOf(Error)
+    // Newest first: r-thumb was tried first and failed, r-heart was still deleted.
     const left = await view.connector.getRelatedItems(POST, "reactsTo", { direction: "to" })
-    expect(left.filter((item) => item.createdBy === ME).map((item) => item.id)).toEqual(["r-heart"])
-    expect(view.hook().data.map((r) => `${r.emoji}${r.count}${r.isMyReaction ? "*" : ""}`)).toEqual(["🎉1", "❤️1*"])
+    expect(left.filter((item) => item.createdBy === ME).map((item) => item.id)).toEqual(["r-thumb"])
+    expect(view.hook().data.map((r) => `${r.emoji}${r.count}${r.isMyReaction ? "*" : ""}`)).toEqual(["🎉1", "👍1*"])
+    expect(view.hook().error).toMatchObject({ emoji: "👍", failedDeletes: ["r-thumb"], writeFailed: false })
+  })
+
+  it("a single failed write sets the error, react() resolves, and a later success clears it", async () => {
+    const view = await mountReactions([reaction("r-a", "🎉", "a", "2026-01-01T00:00:03.000Z")])
+    cleanup = view.unmount
+    const realCreate = view.connector.createItem.bind(view.connector)
+    let fail = true
+    view.connector.createItem = (async (...args: Parameters<typeof realCreate>) => {
+      if (fail) throw new Error("offline")
+      return realCreate(...args)
+    }) as typeof realCreate
+
+    await act(async () => { await view.hook().react("👍") })
+    await view.settle()
+    expect(view.hook().error).toMatchObject({ emoji: "👍", failedDeletes: [], writeFailed: true })
+    expect(view.hook().data.map((r) => `${r.emoji}${r.count}${r.isMyReaction ? "*" : ""}`)).toEqual(["🎉1"])
+
+    fail = false
+    await act(async () => { await view.hook().react("👍") })
+    await view.settle()
+    expect(view.hook().error).toBeNull()
+    expect(view.hook().data.find((r) => r.isMyReaction)?.emoji).toBe("👍")
+  })
+
+  it("the error belongs to its item: after switching to another item it is gone", async () => {
+    const view = await mountReactions([])
+    cleanup = view.unmount
+    view.connector.createItem = (async () => { throw new Error("offline") }) as typeof view.connector.createItem
+
+    await act(async () => { await view.hook().react("👍") })
+    await view.settle()
+    expect(view.hook().error).not.toBeNull()
+
+    await view.show("post-2")
+    await view.settle()
+    expect(view.hook().error).toBeNull()
   })
 })
