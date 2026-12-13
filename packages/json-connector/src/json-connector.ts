@@ -38,6 +38,13 @@ interface Prepared {
   keys: Map<string, string>
   /** Canonical JSON of every user, by id: the same user in two sources must agree. */
   userKeys: Map<string, string>
+  /** ETag and Last-Modified of the response; sent again only once this document is the state. */
+  validators: Validators
+}
+
+interface Validators {
+  etag?: string
+  lastModified?: string
 }
 
 /** The state of one source: checked, frozen, ready to show. */
@@ -55,6 +62,7 @@ interface Conflict {
 
 type Outcome =
   | { kind: "document"; prepared: Prepared }
+  | { kind: "not-modified" }
   | { kind: "error"; error: SourceError }
 
 interface Runtime {
@@ -63,12 +71,14 @@ interface Runtime {
   readonly id: string
   readonly url: string
   readonly transform: ((raw: unknown) => unknown) | undefined
+  readonly intervalMs: number | undefined
+  /** The next interval request, while one is planned. */
+  timer: ReturnType<typeof setTimeout> | null
   held: Held | null
   /** A newer checked document that was rejected for a collision; applies once the conflict is gone. */
   candidate: Prepared | null
-  /** Number of the newest attempt; only its answer may change anything. */
-  attempt: number
-  inflight: { attempt: number; controller: AbortController; done: Promise<void> } | null
+  /** The one open request; a further load joins it. */
+  inflight: { controller: AbortController; done: Promise<void> } | null
   firstSettled: boolean
   readonly firstAttempt: Promise<void>
   readonly settleFirst: () => void
@@ -99,6 +109,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
   #users = new Map<string, User>()
   readonly #live = new Set<LiveQuery>()
   #flushScheduled = false
+  #stopWatchingVisibility: (() => void) | null = null
 
   constructor(options: JsonConnectorOptions) {
     const sources = readSources(options?.sources)
@@ -113,9 +124,9 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
       return {
         ...source,
         index,
+        timer: null,
         held: null,
         candidate: null,
-        attempt: 0,
         inflight: null,
         firstSettled: false,
         firstAttempt,
@@ -132,6 +143,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
   async init(): Promise<void> {
     if (this.#started || this.#disposed) return
     this.#started = true
+    this.#watchVisibility()
     for (const source of this.#sources) void this.#load(source)
   }
 
@@ -141,8 +153,12 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     this.#disposed = true
     for (const source of this.#sources) {
       source.inflight?.controller.abort()
+      if (source.timer !== null) clearTimeout(source.timer)
+      source.timer = null
       source.settleFirst()
     }
+    this.#stopWatchingVisibility?.()
+    this.#stopWatchingVisibility = null
     this.#live.clear()
   }
 
@@ -211,11 +227,36 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
   #load(source: Runtime): Promise<void> {
     if (this.#disposed) return Promise.resolve()
     if (source.inflight) return source.inflight.done
-    const attempt = ++source.attempt
     const controller = new AbortController()
-    const done = this.#fetchDocument(source, controller).then((outcome) => this.#commit(source, attempt, outcome))
-    source.inflight = { attempt, controller, done }
+    if (source.timer !== null) clearTimeout(source.timer)
+    source.timer = null
+    const done = this.#fetchDocument(source, controller).then((outcome) => {
+      this.#commit(source, outcome)
+      this.#plan(source)
+    })
+    source.inflight = { controller, done }
     return done
+  }
+
+  /** Plans the next interval request, counted from the end of the last one. */
+  #plan(source: Runtime): void {
+    if (this.#disposed || source.intervalMs === undefined || source.inflight || source.timer !== null) return
+    source.timer = setTimeout(() => {
+      source.timer = null
+      // A hidden page rests; becoming visible asks at once (#watchVisibility).
+      if (!pageHidden()) void this.#load(source)
+    }, source.intervalMs)
+  }
+
+  #watchVisibility(): void {
+    if (typeof document === "undefined" || !this.#sources.some((s) => s.intervalMs !== undefined)) return
+    const page = document
+    const onChange = () => {
+      if (this.#disposed || page.visibilityState !== "visible") return
+      for (const source of this.#sources) if (source.intervalMs !== undefined) void this.#load(source)
+    }
+    page.addEventListener("visibilitychange", onChange)
+    this.#stopWatchingVisibility = () => page.removeEventListener("visibilitychange", onChange)
   }
 
   /** One request, ended by its answer, the timeout or dispose. Never rejects. */
@@ -236,9 +277,13 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
   async #request(source: Runtime, signal: AbortSignal): Promise<Outcome> {
     let response: Response
     try {
-      response = await this.#fetch(source.url, { signal })
+      response = await this.#fetch(source.url, { signal, headers: conditionalHeaders(source.held?.prepared.validators) })
     } catch (cause) {
       return failure("network", `request failed: ${describe(cause)}`)
+    }
+    if (response.status === 304) {
+      void response.body?.cancel().catch(() => {})
+      return { kind: "not-modified" }
     }
     if (response.status !== 200) {
       void response.body?.cancel().catch(() => {})
@@ -263,17 +308,20 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     if (!checked.ok) return { kind: "error", error: checked.error }
     const keys = new Map(checked.document.items.map((item) => [item.id, canonicalJson(item)]))
     const userKeys = new Map(checked.document.users.map((user) => [user.id, canonicalJson(user)]))
-    return { kind: "document", prepared: { checked: checked.document, keys, userKeys } }
+    return { kind: "document", prepared: { checked: checked.document, keys, userKeys, validators: validatorsOf(response) } }
   }
 
   /**
-   * The one place where an answer changes the state. Drops answers that
-   * come after dispose or after a newer attempt took over.
+   * The one place where an answer changes the state, reached once per
+   * request: the race in #fetchDocument ends it by its answer, the timeout
+   * or dispose, whichever comes first, and a later answer reaches nothing.
+   * Only then can the next request of the source start.
    */
-  #commit(source: Runtime, attempt: number, outcome: Outcome): void {
-    if (this.#disposed || source.inflight?.attempt !== attempt) return
+  #commit(source: Runtime, outcome: Outcome): void {
+    if (this.#disposed) return
     source.inflight = null
     if (outcome.kind === "document") this.#offer(source, outcome.prepared, !source.firstSettled)
+    else if (outcome.kind === "not-modified") this.#confirm(source)
     else this.#fail(source, outcome.error)
     if (!source.firstSettled) {
       source.firstSettled = true
@@ -357,6 +405,21 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     this.#setStatus(source, { id: source.id, state: "ok", lastGoodAt: new Date().toISOString() })
   }
 
+  /**
+   * A 304 answers the validators of the held state: that state is current.
+   * A document waiting for a collision is then older than the source and
+   * is dropped. Without a held state a 304 answers nothing we asked.
+   */
+  #confirm(source: Runtime): void {
+    if (!source.held) {
+      this.#fail(source, { kind: "http", message: "HTTP status 304 without a state to confirm", httpStatus: 304 })
+      return
+    }
+    source.candidate = null
+    const { lastGoodAt } = source.status
+    this.#setStatus(source, { id: source.id, state: "ok", ...(lastGoodAt ? { lastGoodAt } : {}) })
+  }
+
   #fail(source: Runtime, error: SourceError): void {
     const state = source.held ? "stale" : "failed"
     const lastGoodAt = source.held ? source.status.lastGoodAt : undefined
@@ -422,7 +485,6 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     this.#flushScheduled = true
     queueMicrotask(() => {
       this.#flushScheduled = false
-      if (this.#disposed) return
       for (const query of [...this.#live]) query.publish()
     })
   }
@@ -454,8 +516,10 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     }
     const query: LiveQuery = {
       publish() {
-        if (seen === connector.#version || !update()) return
+        // A subscriber may dispose the connector while a change is told.
+        if (connector.#disposed || seen === connector.#version || !update()) return
         for (const subscriber of [...subscribers]) {
+          if (connector.#disposed) return
           try {
             subscriber(value)
           } catch (error) {
@@ -498,7 +562,10 @@ interface SourceConfig {
   id: string
   url: string
   transform: ((raw: unknown) => unknown) | undefined
+  intervalMs: number | undefined
 }
+
+const MIN_INTERVAL_MS = 10_000
 
 /** Reads the configuration once; the connector keeps its own copy. */
 function readSources(value: unknown): SourceConfig[] {
@@ -506,7 +573,7 @@ function readSources(value: unknown): SourceConfig[] {
   const ids = new Set<string>()
   return value.map((source: unknown, index) => {
     if (typeof source !== "object" || source === null) throw new TypeError(`sources[${index}] is not an object`)
-    const { id, url, transform } = source as Record<string, unknown>
+    const { id, url, transform, intervalMs } = source as Record<string, unknown>
     if (typeof id !== "string" || id === "") throw new TypeError(`sources[${index}].id must be a non-empty string`)
     if (ids.has(id)) throw new TypeError(`source id "${id}" appears twice`)
     ids.add(id)
@@ -514,7 +581,10 @@ function readSources(value: unknown): SourceConfig[] {
     if (transform !== undefined && typeof transform !== "function") throw new TypeError(`sources[${index}].transform is not a function`)
     // Called on the object it came with, read once.
     const bound = transform === undefined ? undefined : (transform as (raw: unknown) => unknown).bind(source)
-    return { id, url, transform: bound }
+    if (intervalMs !== undefined && (typeof intervalMs !== "number" || !Number.isInteger(intervalMs) || intervalMs < MIN_INTERVAL_MS)) {
+      throw new TypeError(`sources[${index}].intervalMs must be an integer of at least ${MIN_INTERVAL_MS}`)
+    }
+    return { id, url, transform: bound, intervalMs }
   })
 }
 
@@ -536,6 +606,26 @@ function copyFilter(filter: ItemFilter | undefined): ItemFilter {
 }
 
 // --- HTTP ---
+
+function pageHidden(): boolean {
+  return typeof document !== "undefined" && document.visibilityState === "hidden"
+}
+
+function conditionalHeaders(validators: Validators | undefined): Record<string, string> {
+  const headers: Record<string, string> = {}
+  if (validators?.etag) headers["If-None-Match"] = validators.etag
+  if (validators?.lastModified) headers["If-Modified-Since"] = validators.lastModified
+  return headers
+}
+
+function validatorsOf(response: Response): Validators {
+  const validators: Validators = {}
+  const etag = response.headers.get("etag")
+  const lastModified = response.headers.get("last-modified")
+  if (etag) validators.etag = etag
+  if (lastModified) validators.lastModified = lastModified
+  return validators
+}
 
 type Body = { ok: true; text: string } | { ok: false; outcome: Outcome }
 
