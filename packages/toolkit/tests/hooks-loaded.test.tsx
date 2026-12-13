@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
-import { act, createElement, type ReactNode } from "react"
+import { act, createElement, Profiler, type ReactNode } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
-import { createObservable, type AuthState, type Item, type ReactiveObservable, type RelationRecord, type User } from "@real-life/data-interface"
+import { createObservable, itemContentHash, voteRecordInput, type AuthState, type Item, type ReactiveObservable, type RelationRecord, type User } from "@real-life/data-interface"
+
+import { MockConnector } from "@real-life/mock-connector"
 
 import { ConnectorProvider } from "../src/hooks/connector-context"
 import { useCurrentUser, useOptionalCurrentUser } from "../src/hooks/use-auth"
@@ -269,5 +271,122 @@ describe("Auth-Hooks: „laedt“ heisst Auth-Zustand `loading`", () => {
   it("useOptionalCurrentUser ohne Auth-Faehigkeit: nichts zu laden", async () => {
     await zeige(ohneBeziehungen(), <Optional id="-" />)
     expect(log[0]).toMatchObject({ loading: false, n: 0 })
+  })
+})
+
+/**
+ * Die echte Relations-Fassade (`createDefaultRelationStore` im
+ * Mock-Connector) liefert bei jedem Lesen von `current` ein neues Array.
+ * Ohne Benachrichtigung darf das weder eine Schleife noch einen Commit
+ * ausloesen — gezaehlt werden Commits (Profiler), nicht Renderaufrufe.
+ */
+describe("Stimmen mit der echten Relations-Fassade: keine Commits ohne Benachrichtigung", () => {
+  const AUSSAGE = item("s1", "statement", { text: "Wir pflanzen Obstbaeume." })
+  async function welt(befuellt: boolean) {
+    const mock = new MockConnector(
+      { items: [AUSSAGE], users: [{ id: "u1", displayName: "Ich" }], groups: [{ id: "g", name: "Garten", data: {} }], groupMembers: { g: ["u1"] }, groupItems: { g: [AUSSAGE.id] } } as never,
+      { allowFixtureAuthors: true },
+    )
+    mock.setCurrentGroup("g")
+    await mock.init()
+    Object.assign(mock, { verifyRecordClaim: async () => "trusted", verifyItemClaim: async () => "trusted" })
+    if (befuellt) {
+      const hash = (await itemContentHash(AUSSAGE))!
+      await mock.createRelationRecord(voteRecordInput("u1", "s1", "green", hash))
+    }
+    return mock
+  }
+  let commits = 0
+  const gezaehlt = (node: ReactNode) => <Profiler id="p" onRender={() => { commits += 1 }}>{node}</Profiler>
+  async function eingeschwungen() {
+    for (let i = 0; i < 10; i++) await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+  }
+
+  it.each([
+    ["useVotes, leer", false, Stimmen],
+    ["useVotes, befuellt", true, Stimmen],
+    ["useVoteUsers, leer", false, Abstimmende],
+    ["useVoteUsers, befuellt", true, Abstimmende],
+  ] as Array<[string, boolean, Probe]>)("%s", async (_name, befuellt, Probe) => {
+    const mock = await welt(befuellt)
+    commits = 0
+    await zeige(mock, gezaehlt(<Probe id="s1" />))
+    await eingeschwungen()
+    if (befuellt) expect(letzter().n).toBe(1)
+    const nachEinschwingen = commits
+    commits = 0
+    await eingeschwungen()
+    expect({ nachEinschwingen, danach: commits }).toMatchObject({ danach: 0 })
+  })
+
+  it("useVotes laedt, bis die Urteile fuer den gelesenen Stand vorliegen (die eigene Stimme ist vorher unbekannt)", async () => {
+    const mock = await welt(true)
+    const offen: Array<() => void> = []
+    Object.assign(mock, { verifyRecordClaim: () => new Promise((resolve) => { offen.push(() => resolve("trusted")) }) })
+    await zeige(mock, <Stimmen id="s1" />)
+    await eingeschwungen()
+    // Records sind gelesen (der Mock laedt synchron), die Verifikation steht aus.
+    expect(letzter()).toMatchObject({ loading: true, n: 0 })
+    await act(async () => { while (offen.length) offen.shift()!() })
+    await eingeschwungen()
+    expect(letzter()).toMatchObject({ loading: false, n: 1 })
+  })
+
+  it("useVoteUsers loest Namen auf und ist abgeschaltet sofort leer und nicht ladend", async () => {
+    const mock = await welt(true)
+    function Schaltbar({ an }: { an: boolean }) {
+      const r = useVoteUsers("s1", an)
+      log.push({ id: "s1", loading: r.isLoading, n: r.data.length })
+      return null
+    }
+    await zeige(mock, <Schaltbar an />)
+    await eingeschwungen()
+    expect(letzter()).toMatchObject({ loading: false, n: 1 })
+    log = []
+    await zeige(mock, <Schaltbar an={false} />)
+    expect(log[0]).toMatchObject({ loading: false, n: 0 })
+  })
+})
+
+describe("Optimistische Reaktion gehoert zu Connector und Item", () => {
+  function zoegernderSchreiber() {
+    let bestaetige: (() => void) | null = null
+    const c = connector()
+    const data = {
+      ...c.data,
+      createItem: (input: Partial<Item>) => new Promise<Item>((resolve) => { bestaetige = () => resolve({ ...item("neu", "reaction"), ...input } as Item) }),
+      updateItem: async () => item("x", "reaction"), deleteItem: async () => {},
+    }
+    return { data, bestaetige: () => bestaetige?.() }
+  }
+  let reagiere: ((emoji: string) => Promise<void>) | null = null
+  function Leiste({ id }: { id: string }) {
+    const r = useReactions(id)
+    reagiere = r.react
+    log.push({ id, loading: r.isLoading, n: r.data.length })
+    return null
+  }
+
+  it("auf A reagieren und vor der Bestaetigung zu B wechseln: B zeigt nichts davon", async () => {
+    const z = zoegernderSchreiber()
+    await zeige(z.data, <Leiste id="a" />)
+    await act(async () => { void reagiere!("👍") })
+    expect(letzter()).toMatchObject({ id: "a", n: 1 })
+    log = []
+    await zeige(z.data, <Leiste id="b" />)
+    await act(async () => { z.bestaetige() })
+    await ruhe()
+    expect(log.filter((e) => e.id === "b").every((e) => e.n === 0)).toBe(true)
+  })
+
+  it("auf A reagieren und zu einem Connector ohne Beziehungen wechseln: nichts erscheint", async () => {
+    const z = zoegernderSchreiber()
+    await zeige(z.data, <Leiste id="a" />)
+    await act(async () => { void reagiere!("👍") })
+    log = []
+    await zeige(ohneBeziehungen(), <Leiste id="a" />)
+    await act(async () => { z.bestaetige() })
+    await ruhe()
+    expect(log.every((e) => e.n === 0)).toBe(true)
   })
 })
