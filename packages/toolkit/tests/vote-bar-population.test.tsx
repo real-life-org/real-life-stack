@@ -63,3 +63,38 @@ describe("VoteBar while votes load", () => {
     expect(text).toBe("")
   })
 })
+
+/**
+ * VoteActions im Detail: Solange die Stimmen (und damit die eigene) noch
+ * laden, sind die Knoepfe da, aber nicht bedienbar — nichts springt, und
+ * niemand stimmt auf einen Stand ab, der noch nicht gelesen ist.
+ */
+describe("VoteActions while votes load", () => {
+  const edge = { predicate: "votesOn", label: "Stimme", qualifier: { values: [{ id: "green", label: "Ja" }, { id: "yellow", label: "Bedenken" }, { id: "red", label: "Nein" }] } } as never
+  const statement = { id: "s", type: "statement", createdBy: "u", createdAt: "2026-12-01T10:00:00.000Z", data: {} } as never
+  const reader = {
+    init: async () => {}, dispose: async () => {}, getItems: async () => [], getItem: async () => null,
+    observe: () => ({ current: [], loaded: true, subscribe: () => () => {} }),
+    observeItem: () => ({ current: null, loaded: true, subscribe: () => () => {} }),
+  }
+  async function knoepfe(isLoading: boolean) {
+    votes = { data: summary({}), vote: async () => {}, isLoading, canVote: true }
+    const { VoteActions } = await import("../src/components/resonance/vote-actions")
+    const { ConnectorProvider } = await import("../src/hooks/connector-context")
+    host = document.createElement("div")
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    await act(async () => { root.render(createElement(ConnectorProvider, { connector: reader as never }, createElement(VoteActions, { item: statement, edge }))) })
+    const buttons = [...host.querySelectorAll("button")].map((b) => b.disabled)
+    await act(async () => { root.unmount() })
+    return buttons
+  }
+
+  it("buttons are usable once loaded", async () => {
+    expect(await knoepfe(false)).toEqual([false, false, false])
+  })
+
+  it("buttons stay in place but disabled while loading", async () => {
+    expect(await knoepfe(true)).toEqual([true, true, true])
+  })
+})
