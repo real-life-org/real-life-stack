@@ -26,23 +26,25 @@ export function useRequestKey(...parts: unknown[]): object {
  * nimmt nur Ergebnisse der AKTIVEN Anfrage an; ein spaetes Ergebnis einer
  * abgeloesten Anfrage wird verworfen.
  *
- * Aktiv wird eine Anfrage erst mit dem Commit, nie schon beim Rendern: Rendert
- * eine Transition eine neue Anfrage und suspendiert, bleibt die sichtbare die
- * aktive, und ihr Ergebnis wird angenommen. Nach dem Unmount nimmt der Setzer
- * nichts mehr an.
+ * Gueltig ist die zuletzt COMMITTETE Anfrage — nie schon die gerenderte:
+ * - Gerendert, aber nicht committet (eine Transition suspendiert): Die
+ *   sichtbare Anfrage bleibt gueltig, ihr Ergebnis wird angenommen.
+ * - Verdeckt (Suspense-Fallback, `<Activity mode="hidden">`): Effekte sind
+ *   abgeschaltet, State und Anfrage bleiben; ein Ergebnis wird angenommen und
+ *   ist beim Wiedereinblenden zu sehen. Das Abschalten eines Effekts allein
+ *   entwertet nichts.
+ * - Unmountet: Die Instanz ist weg; React verwirft Aktualisierungen an ihr.
  */
 export function useRequestState<T>(key: object): [
   value: T | undefined,
   set: (forKey: object, next: T | ((previous: T | undefined) => T)) => void,
 ] {
   const [state, setState] = useState<{ key: object; value: T } | null>(null)
-  // Die aktive Anfrage — gesetzt beim Commit, geloescht beim Unmount.
+  // Die zuletzt committete Anfrage. Kein Aufraeumen: Ein verdeckter Baum
+  // schaltet seine Effekte ab, bleibt aber dieselbe Anfrage.
   const aktiv = useRef<object | null>(null)
   useLayoutEffect(() => {
     aktiv.current = key
-    return () => {
-      if (aktiv.current === key) aktiv.current = null
-    }
   }, [key])
   const set = useCallback((forKey: object, next: T | ((previous: T | undefined) => T)) => {
     if (forKey !== aktiv.current) return
