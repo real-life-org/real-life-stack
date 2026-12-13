@@ -1,11 +1,14 @@
 "use client"
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { createContext, startTransition, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react"
 import {
   filterForHint,
   isAggregateVisibleItemType,
+  isAuthenticatable,
   hasGroupScope,
   isWritable,
+  type AuthState,
+  type DataInterface,
   type Group,
   type Item,
   type ItemFilter,
@@ -71,6 +74,12 @@ export interface ModuleHostValue {
   itemsLoading: boolean
   /** Die angemeldete Person. */
   currentUser: User | null
+  /**
+   * Der Stand der Anmeldung (`getAuthState()`), `null` ohne
+   * `Authenticatable`. Unterscheidet „Nutzer laedt noch" (`loading`) von
+   * „niemand angemeldet" — `currentUser === null` allein kann das nicht.
+   */
+  authState: AuthState | null
   /**
    * Wer hat ein Item angelegt — als `User` fuer die Karte: Mitglied des
    * Space, sonst ich selbst, sonst ueber die Kontakte nachgeschlagen. Vorher
@@ -215,6 +224,7 @@ function HostSurface({ entry, groupId, active, groups: groupsProp, selectionFocu
   const { items, itemsLoading } = useContext(ItemsContext)
   // Optional, nicht werfend: Ein Connector ohne Anmeldung (Nur-Lese-Sicht, Spec 03) laesst den Host stehen — Flaechen scheitern beim Aufruf, nie beim Rendern.
   const { data: currentUser } = useOptionalCurrentUser()
+  const authState = useOptionalAuthState(useConnector())
 
   // Autor-Aufloesung: Mitglied → ich selbst → Kontakte (nachgeschlagen nur
   // fuer die Ids, die die Items dieses Moduls wirklich tragen).
@@ -330,9 +340,9 @@ function HostSurface({ entry, groupId, active, groups: groupsProp, selectionFocu
     () => ({
       entry, groupId, isOverview, currentSpace, members, groups, personalGroupId,
       resolveItemGroupColor, items, itemsLoading, setCreateAnchor: setAnchor,
-      currentUser: currentUser ?? null, resolveAuthor, activeItemId, filterActive, registerItemElement,
+      currentUser: currentUser ?? null, authState, resolveAuthor, activeItemId, filterActive, registerItemElement,
     }),
-    [entry, groupId, isOverview, currentSpace, members, groups, personalGroupId, resolveItemGroupColor, items, itemsLoading, currentUser, resolveAuthor, activeItemId, filterActive, registerItemElement],
+    [entry, groupId, isOverview, currentSpace, members, groups, personalGroupId, resolveItemGroupColor, items, itemsLoading, currentUser, authState, resolveAuthor, activeItemId, filterActive, registerItemElement],
   )
 
   const View = entry.view
@@ -357,4 +367,16 @@ function HostSurface({ entry, groupId, active, groups: groupsProp, selectionFocu
       )}
     </ModuleHostContext.Provider>
   )
+}
+
+/** Der Auth-Zustand des Connectors, reaktiv; `null` ohne `Authenticatable`. */
+function useOptionalAuthState(connector: DataInterface): AuthState | null {
+  const observable = useMemo(() => (isAuthenticatable(connector) ? connector.getAuthState() : null), [connector])
+  const [, rerender] = useReducer((n: number) => n + 1, 0)
+  useEffect(() => {
+    if (!observable) return
+    rerender()
+    return observable.subscribe(() => startTransition(rerender))
+  }, [observable])
+  return observable?.current ?? null
 }

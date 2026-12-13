@@ -109,8 +109,11 @@ Linse bleibt eine Sichtweise und führt keine Mutation aus.
 Das Kanban-Modul bietet „Nur meine Aufgaben“ nur mit einem aktuellen
 Nutzer an und die Ansicht „Nach Gruppe“ in der Übersicht nur mit
 `ItemGroupCapable` und mindestens einem Space; fehlt das, entfällt der
-jeweilige Schalter. Ohne aktuellen Nutzer ruht ein gesetztes „Nur meine
-Aufgaben“: Es filtert nicht, bis der Nutzer wieder bekannt ist.
+jeweilige Schalter. Ein gesetztes „Nur meine Aufgaben“ folgt dem
+Auth-Zustand (`getAuthState()`): Während die Anmeldung lädt, bleibt es
+wirksam und zeigt keine fremden Aufgaben, bis der Nutzer bekannt ist; ist
+niemand angemeldet oder fehlt `Authenticatable`, ruht es; angemeldet gilt
+die Kennung des Nutzers.
 
 ## Aktionen
 

@@ -59,7 +59,7 @@ const NO_ONE: string[] = []
 export function KanbanModule({ items: tasks = [], itemsLoading: tasksLoading = false }: ModuleViewProps) {
   const { t } = useI18n()
   const connector = useConnector()
-  const { members, groups, isOverview: isAggregate, currentUser, resolveItemGroupColor, activeItemId } = useModuleHost()
+  const { members, groups, isOverview: isAggregate, currentUser, authState, resolveItemGroupColor, activeItemId } = useModuleHost()
   // Scope tag on the card (Privat OR group), only in the meta group („Mein
   // Netzwerk") — in a concrete space the scope is clear, so no tag.
   const renderTaskAdornment = useCallback(
@@ -88,12 +88,16 @@ export function KanbanModule({ items: tasks = [], itemsLoading: tasksLoading = f
   const [dragOverGroupId, setDragOverGroupId] = useState<string | null>(null)
 
   // Darauf die Extras des Kanban: Zuweisung ueber Relationen, „Nur meine".
-  // Die Regel selbst liegt in `filterByAssignee`. Ohne aktuellen Nutzer ruht
-  // „Nur meine" hier: Es wirkt nicht und leert das Board nicht; kommt der
-  // Nutzer zurueck, gilt es wieder (kanban.md, Capabilities).
+  // Die Regel selbst liegt in `filterByAssignee`. „Nur meine" folgt dem
+  // Auth-Zustand (kanban.md, Capabilities): Laedt die Anmeldung, bleibt es
+  // wirksam und zeigt nichts Fremdes, bis der Nutzer bekannt ist; ist
+  // niemand angemeldet oder kann der Connector keine Anmeldung, ruht es;
+  // angemeldet gilt die Kennung des Nutzers.
+  const myFilterRests = authState === null || authState.status === "unauthenticated"
+  const myUserId = authState?.status === "authenticated" ? authState.user.id : undefined
   const filteredTasks = useMemo(
-    () => filterByAssignee(tasks, { assignedTo, myItemsOnly: myItemsOnly && !!currentUser }, currentUser?.id),
-    [tasks, assignedTo, myItemsOnly, currentUser?.id],
+    () => filterByAssignee(tasks, { assignedTo, myItemsOnly: myItemsOnly && !myFilterRests }, myUserId),
+    [tasks, assignedTo, myItemsOnly, myFilterRests, myUserId],
   )
 
   const handleMoveItem = (itemId: string, newStatus: string, position: number) =>
@@ -234,7 +238,7 @@ export function KanbanModule({ items: tasks = [], itemsLoading: tasksLoading = f
         // `undefined`, wenn nichts aktiv ist — nicht ein Fragment, das gerade
         // nichts rendert: Daran haengt, ob der Kopf eine Zeile bekommt.
         chipsExtra={
-          myItemsOnly && currentUser ? (
+          myItemsOnly && !myFilterRests ? (
             <span className="inline-flex items-center gap-1 rounded-full border bg-muted/40 pl-2 pr-1 py-0.5 text-xs font-medium">
               {t("calendar.mineOnly")}
               <button
