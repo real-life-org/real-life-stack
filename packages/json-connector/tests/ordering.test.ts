@@ -551,6 +551,20 @@ describe("broken loggers and other inputs (review #664, round 4)", () => {
     }
   })
 
+  it("a change from 0 to -0 is a change", async () => {
+    const c = connect()
+    await c.init()
+    http.reply(URL_A, json({ format: "rls-items/1", items: [{ ...item("one"), data: { v: 0 } }] }))
+    await settle()
+    const before = (await c.getItem("one"))!
+    const done = c.refresh()
+    http.reply(URL_A, { status: 200, body: '{"format":"rls-items/1","items":[{"id":"one","type":"note","createdAt":"2026-11-19T00:00:00Z","createdBy":"lab","data":{"v":-0}}]}' })
+    await done
+    const after = (await c.getItem("one"))!
+    expect(after).not.toBe(before)
+    expect(Object.is(after.data.v, -0)).toBe(true)
+  })
+
 })
 
 describe("interval and timeout", () => {

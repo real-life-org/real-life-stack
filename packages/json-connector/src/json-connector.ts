@@ -931,6 +931,8 @@ function filterKey(filter: ItemFilter): string {
 /** JSON with sorted keys: equal content, equal string. Non-finite numbers keep their own spelling. */
 function canonicalJson(value: unknown): string {
   if (typeof value === "number" && !Number.isFinite(value)) return `"#${value}"`
+  // JSON.stringify writes -0 as 0; a change between them is a change.
+  if (Object.is(value, -0)) return "-0"
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`
   if (typeof value === "object" && value !== null) {
     const keys = Object.keys(value).sort()
