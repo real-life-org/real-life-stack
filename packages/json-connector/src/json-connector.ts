@@ -96,9 +96,9 @@ interface Runtime {
 }
 
 interface LiveQuery {
-  /** Phase one of a notification: take the new state; true when it changed. */
+  /** In #publish: take the new state; true when it changed. */
   update(): boolean
-  /** Phase two: tell the subscribers that are still subscribed. */
+  /** After #publish: tell the subscribers that are still subscribed, if the value differs from what they were told. */
   notify(): void
   /** Drop every subscriber (dispose). */
   release(): void
@@ -126,6 +126,12 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
   /** createdAt of every shown item as an instant, for the order of lists. */
   readonly #instants = new WeakMap<Item, Instant>()
   #flushScheduled = false
+  /** Active views changed by a publication and not yet told. */
+  readonly #pending = new Set<LiveQuery>()
+  /** True only inside #publish: the one place that writes the visible state. */
+  #writing = false
+  /** What runs after the publication under way: notifications, warnings, waiting getters, deferred loads. */
+  #afterwards: (() => void)[] = []
   #stopWatchingVisibility: (() => void) | null = null
   /** Whether the first picture is drawn (spec 13: nothing shows before). */
   #pictured = false
@@ -169,6 +175,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
 
   /** Aborts open requests; afterwards no observable changes or calls anyone any more. */
   async dispose(): Promise<void> {
+    this.#assertOutside()
     if (this.#disposed) return
     this.#disposed = true
     for (const source of this.#sources) {
@@ -191,6 +198,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
    * the outcome is in {@link observeSourceStatus}.
    */
   async refresh(sourceId?: string): Promise<void> {
+    if (this.#disposed) return
     const sources = sourceId === undefined ? this.#sources : this.#sources.filter((s) => s.id === sourceId)
     if (sources.length === 0) throw new Error(`unknown source: ${sourceId}`)
     await Promise.all(sources.map((source) => this.#load(source)))
@@ -337,6 +345,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     const confirms = Object.keys(headers).length > 0 ? sent : null
     let response: Response
     try {
+      this.#assertOutside()
       response = await this.#fetch(source.url, { signal, headers })
     } catch (cause) {
       return failure("network", `request failed: ${describe(cause)}`)
@@ -363,6 +372,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     }
     if (source.transform) {
       try {
+        this.#assertOutside()
         raw = source.transform(raw)
       } catch (cause) {
         return failure("transform", `transform failed: ${describe(cause)}`)
@@ -392,25 +402,65 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     if (this.#disposed) return "done"
     if (outcome.kind === "not-modified" && outcome.confirms !== null && outcome.confirms !== source.shown) return "reload"
     source.inflight = null
-    if (outcome.kind === "error") {
-      source.lastError = outcome.error
-    } else if (outcome.kind === "not-modified") {
-      this.#confirm(source, outcome.confirms)
-    } else {
-      source.lastError = null
-      const prepared = this.#prepare(source, outcome.document)
-      if (this.#pictured) this.#offer(source, prepared)
-      else source.first = prepared
-    }
-    source.firstSettled = true
-    const afterwards = !this.#pictured && this.#sources.every((s) => s.firstSettled) ? this.#drawFirstPicture() : []
-    const warnings = this.#sources.map((each) => this.#updateStatus(each)).filter((w): w is string => w !== null)
-    this.#rebuild()
-    this.#changed()
-    // Published. From here on foreign code may run.
-    for (const warning of warnings) console.warn(warning)
-    for (const action of afterwards) action()
+    this.#publish(() => {
+      if (outcome.kind === "error") {
+        source.lastError = outcome.error
+      } else if (outcome.kind === "not-modified") {
+        this.#confirm(source, outcome.confirms)
+      } else {
+        source.lastError = null
+        const prepared = this.#prepare(source, outcome.document)
+        if (this.#pictured) this.#offer(source, prepared)
+        else source.first = prepared
+      }
+      source.firstSettled = true
+      if (!this.#pictured && this.#sources.every((s) => s.firstSettled)) this.#drawFirstPicture()
+    })
     return "done"
+  }
+
+  /**
+   * The one function that writes the visible state, in one synchronous
+   * piece: `write` changes what sources show and wait for; then the
+   * statuses, the read indexes, the version and the value of every active
+   * view follow. Nothing in it calls foreign code or settles a promise
+   * (#assertOutside guards every such place). What has to follow is queued
+   * and runs afterwards, each step on its own, so one that throws (a broken
+   * logger) does not keep the others from running.
+   */
+  #publish(write: () => void): void {
+    this.#assertOutside()
+    this.#writing = true
+    try {
+      write()
+      for (const source of this.#sources) {
+        const warning = this.#updateStatus(source)
+        if (warning !== null) this.#afterwards.push(() => console.warn(warning))
+      }
+      this.#rebuild()
+      this.#version++
+      for (const query of this.#live) if (query.update()) this.#pending.add(query)
+      if (this.#pending.size > 0) this.#afterwards.push(() => this.#scheduleNotify())
+    } finally {
+      this.#writing = false
+    }
+    const steps = this.#afterwards
+    this.#afterwards = []
+    for (const step of steps) {
+      try {
+        step()
+      } catch {
+        // A broken logger or subscriber; the remaining steps still run.
+      }
+    }
+  }
+
+  #assertInside(): void {
+    if (!this.#writing) throw new Error("JsonConnector: visible state written outside #publish")
+  }
+
+  #assertOutside(): void {
+    if (this.#writing) throw new Error("JsonConnector: foreign code reached inside #publish")
   }
 
   /**
@@ -451,6 +501,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
    * asked; it is an error and drops nothing.
    */
   #confirm(source: Runtime, confirms: Prepared | null): void {
+    this.#assertInside()
     if (!confirms) {
       source.lastError = { kind: "http", message: "HTTP status 304 without validators sent", httpStatus: 304 }
       return
@@ -463,11 +514,12 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
    * Spec 13, rule 1: once every source ended its first attempt, one pass in
    * configuration order over the first answers. A document applies unless
    * it brings an id a source accepted before it; otherwise it waits.
-   * Returns what follows once the picture is published: the waiting
+   * Queues what follows once the picture is published: the waiting
    * getters resolve, the loads asked for in the meantime start, intervals
    * begin.
    */
-  #drawFirstPicture(): (() => void)[] {
+  #drawFirstPicture(): void {
+    this.#assertInside()
     this.#pictured = true
     for (const source of this.#sources) {
       const first = source.first
@@ -476,13 +528,13 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
       if (this.#conflict(source, first)) source.waiting = first
       else this.#show(source, first)
     }
-    return [
-      () => this.#settlePicture(),
-      ...this.#sources.map((source) => () => {
+    this.#afterwards.push(() => this.#settlePicture())
+    for (const source of this.#sources) {
+      this.#afterwards.push(() => {
         if (source.deferred) source.deferred.start()
         else this.#plan(source)
-      }),
-    ]
+      })
+    }
   }
 
   /**
@@ -493,6 +545,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
    * Every step makes one waiting document current, so this ends.
    */
   #offer(source: Runtime, document: Prepared): void {
+    this.#assertInside()
     if (this.#conflict(source, document)) {
       source.waiting = document
       return
@@ -511,6 +564,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
   }
 
   #show(source: Runtime, document: Prepared): void {
+    this.#assertInside()
     source.shown = document
     source.waiting = null
     document.takenAt ??= new Date().toISOString()
@@ -538,6 +592,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
    * last attempt comes before a waiting document's `collision`.
    */
   #updateStatus(source: Runtime): string | null {
+    this.#assertInside()
     if (!this.#pictured) {
       const error = source.firstSettled ? source.lastError : null
       return this.#setStatus(source, error ? { id: source.id, state: "failed", error } : { id: source.id, state: "loading" })
@@ -559,9 +614,10 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
   /**
    * Replaces the status object only when something differs. Answers the
    * warning for a new error (once per error, not on every repetition),
-   * which #commit writes after the state is published.
+   * which #publish writes after the state is published.
    */
   #setStatus(source: Runtime, next: SourceStatus): string | null {
+    this.#assertInside()
     if (JSON.stringify(next) !== JSON.stringify(source.status)) source.status = deepFreeze(next)
     if (!next.error) {
       source.warned = null
@@ -574,6 +630,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
   }
 
   #rebuild(): void {
+    this.#assertInside()
     const items: Item[] = []
     const byId = new Map<string, Item>()
     const users = new Map<string, User>()
@@ -608,25 +665,26 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
 
   // --- Observables ---
 
-  #changed(): void {
-    this.#version++
+  /** Tells the changed views in a microtask, so answers in one turn give one notification. */
+  #scheduleNotify(): void {
     if (this.#flushScheduled) return
     this.#flushScheduled = true
     queueMicrotask(() => {
       this.#flushScheduled = false
+      const changed = [...this.#pending]
+      this.#pending.clear()
       if (this.#disposed) return
-      // Two phases: every active view takes the new state before anyone is
-      // told, so a callback never sees two views at different states.
-      const changed = [...this.#live].filter((query) => query.update())
       for (const query of changed) query.notify()
     })
   }
 
   /**
-   * An observable that is kept up to date only while someone subscribes.
-   * Without subscribers it is released and catches up when it is read or
-   * subscribed again; a value and the `loaded` flag change in one step, so
-   * a subscriber is told once. After dispose the state stays as it is.
+   * An observable that is kept up to date only while someone subscribes:
+   * #publish sets its value together with the state it shows. Without
+   * subscribers it is released and computes its value from the published
+   * state when it is read or subscribed again, so a fresh and a subscribed
+   * handle of the same query always agree. A value and the `loaded` flag
+   * change in one step, so a subscriber is told once.
    */
   #query<T>(key: string, compute: () => T, isLoaded: () => boolean): Observable<T> {
     // Any handle of this query that someone subscribes to answers for it.
@@ -637,6 +695,9 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     let value = compute()
     let loaded = isLoaded()
     let seen = this.#version
+    // What the subscribers were told last (or read before subscribing).
+    let toldValue = value
+    let toldLoaded = loaded
     const update = (): boolean => {
       if (seen === connector.#version) return false
       seen = connector.#version
@@ -654,6 +715,10 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     const query: LiveQuery = {
       update,
       notify() {
+        connector.#assertOutside()
+        if (shallowEqual(toldValue, value) && toldLoaded === loaded) return
+        toldValue = value
+        toldLoaded = loaded
         for (const subscription of [...subscriptions]) {
           // A callback may dispose the connector or remove a later subscriber.
           if (connector.#disposed) return
@@ -661,7 +726,11 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
           try {
             subscription.callback(value)
           } catch (error) {
-            console.error("[json-connector] a subscriber threw", error)
+            try {
+              console.error("[json-connector] a subscriber threw", error)
+            } catch {
+              // A broken logger; the remaining subscribers are still told.
+            }
           }
         }
       },
@@ -683,11 +752,19 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
         const subscription = { callback }
         subscriptions.add(subscription)
         if (subscriptions.size === 1) {
+          // Becoming active: what the subscriber could have read so far is
+          // what it was told; if the published state moved on since, it is
+          // told about that in the next notification.
+          toldValue = value
+          toldLoaded = loaded
           connector.#live.add(query)
           const handles = connector.#shared.get(key) ?? new Set()
           handles.add(observable as Observable<unknown>)
           connector.#shared.set(key, handles)
-          if (seen !== connector.#version) connector.#changed()
+          if (update()) {
+            connector.#pending.add(query)
+            connector.#scheduleNotify()
+          }
         }
         return () => {
           if (!subscriptions.delete(subscription)) return

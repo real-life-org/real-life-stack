@@ -402,10 +402,19 @@ describe("no app code after the end of a request (review #664)", () => {
   })
 })
 
-describe("foreign code sees only a whole state (review #664, round 3)", () => {
+describe("foreign code sees only a whole state, in subscribed and fresh views (review #664, rounds 3 and 4)", () => {
+  // A view subscribed before anything happens, and fresh handles read at the moment: both must show the same.
+  let watched: ReturnType<JsonConnector["observe"]> | undefined
+  const watch = (c: JsonConnector) => {
+    watched = c.observe({})
+    watched.subscribe(() => {})
+  }
   const picture = (c: JsonConnector) => {
-    const all = c.observe({})
-    return { loaded: all.loaded, items: all.current.map((i) => i.id), states: c.observeSourceStatus().current.map((st) => st.state) }
+    const fresh = c.observe({ offset: 0 })
+    const ids = (list: readonly Item[]) => list.map((i) => i.id)
+    const agree = watched !== undefined && watched.loaded === fresh.loaded && ids(watched.current).join() === ids(fresh.current).join()
+      && fresh.current.every((i) => c.observeItem(i.id).current === i)
+    return { loaded: fresh.loaded, items: ids(fresh.current), states: c.observeSourceStatus().current.map((st) => st.state), agree }
   }
 
   it("a deferred fetch started by the first picture reads the whole first picture", async () => {
@@ -419,13 +428,14 @@ describe("foreign code sees only a whole state (review #664, round 3)", () => {
         return inner(input, init)
       },
     })
+    watch(c)
     await c.init()
     http.reply(URL_A, json(doc(item("a"))))
     await settle()
     const again = c.refresh("a")
     http.reply(URL_B, json(doc(item("x"))))
     await settle()
-    expect(seen).toEqual([{ loaded: true, items: ["a", "x"], states: ["ok", "ok"] }])
+    expect(seen).toEqual([{ loaded: true, items: ["a", "x"], states: ["ok", "ok"], agree: true }])
     http.reply(URL_A, json(doc(item("a"))))
     await again
   })
@@ -435,17 +445,19 @@ describe("foreign code sees only a whole state (review #664, round 3)", () => {
     let c!: JsonConnector
     vi.mocked(console.warn).mockImplementation(() => { seen.push(picture(c)) })
     c = connect({ sources: [{ id: "a", url: URL_A }, { id: "b", url: URL_B }] })
+    watch(c)
     await c.init()
     http.reply(URL_A, json(doc(item("x"))))
     http.reply(URL_B, json(doc(item("x"))))
     await settle()
-    expect(seen).toEqual([{ loaded: true, items: ["x"], states: ["ok", "failed"] }])
+    expect(seen).toEqual([{ loaded: true, items: ["x"], states: ["ok", "failed"], agree: true }])
   })
 
   it("a transform reads the last published state", async () => {
     const seen: unknown[] = []
     let c!: JsonConnector
     c = connect({ sources: [{ id: "a", url: URL_A, transform: (raw) => { seen.push(picture(c)); return raw } }] })
+    watch(c)
     await c.init()
     http.reply(URL_A, json(doc(item("one"))))
     await settle()
@@ -453,24 +465,48 @@ describe("foreign code sees only a whole state (review #664, round 3)", () => {
     http.reply(URL_A, json(doc(item("two"))))
     await done
     expect(seen).toEqual([
-      { loaded: false, items: [], states: ["loading"] },
-      { loaded: true, items: ["one"], states: ["ok"] },
+      { loaded: false, items: [], states: ["loading"], agree: true },
+      { loaded: true, items: ["one"], states: ["ok"], agree: true },
     ])
   })
 
   it("a subscriber reads the whole new state in every view, status included", async () => {
     const c = connect({ sources: [{ id: "a", url: URL_A }, { id: "b", url: URL_B }] })
+    watch(c)
     await c.init()
     const seen: unknown[] = []
     c.observe({ source: "b" }).subscribe(() => seen.push(picture(c)))
     http.reply(URL_A, json(doc(item("a"))))
     http.reply(URL_B, json(doc(item("x"))))
     await settle()
-    expect(seen).toEqual([{ loaded: true, items: ["a", "x"], states: ["ok", "ok"] }])
+    expect(seen).toEqual([{ loaded: true, items: ["a", "x"], states: ["ok", "ok"], agree: true }])
+  })
+
+  it("an abort listener of the transport reads the whole state", async () => {
+    const seen: unknown[] = []
+    let c!: JsonConnector
+    const inner = http.fetch
+    c = connect({
+      timeoutMs: 1_000,
+      sources: [{ id: "a", url: URL_A }, { id: "b", url: URL_B }],
+      fetch: (input, init) => {
+        init?.signal?.addEventListener("abort", () => seen.push(picture(c)))
+        return inner(input, init)
+      },
+    })
+    watch(c)
+    await c.init()
+    http.reply(URL_A, json(doc(item("a"))))
+    await settle()
+    await vi.advanceTimersByTimeAsync(1_000)
+    await settle()
+    expect(seen).toEqual([{ loaded: false, items: [], states: ["loading", "loading"], agree: true }])
+    expect(picture(c)).toEqual({ loaded: true, items: ["a"], states: ["ok", "failed"], agree: true })
   })
 
   it("code after getItems and refresh resolve reads the whole state", async () => {
     const c = connect({ sources: [{ id: "a", url: URL_A }, { id: "b", url: URL_B }] })
+    watch(c)
     await c.init()
     const seen: unknown[] = []
     void c.getItems().then(() => seen.push(picture(c)))
@@ -481,10 +517,40 @@ describe("foreign code sees only a whole state (review #664, round 3)", () => {
     http.reply(URL_B, json(doc(item("y"))))
     await done
     expect(seen).toEqual([
-      { loaded: true, items: ["a", "x"], states: ["ok", "ok"] },
-      { loaded: true, items: ["a", "y"], states: ["ok", "ok"] },
+      { loaded: true, items: ["a", "x"], states: ["ok", "ok"], agree: true },
+      { loaded: true, items: ["a", "y"], states: ["ok", "ok"], agree: true },
     ])
   })
+})
+
+describe("broken loggers and other inputs (review #664, round 4)", () => {
+  it.each(["warn", "error"] as const)("a console.%s that throws stops nothing: loaded, getters, the next request", async (method) => {
+    const c = connect()
+    const logger = vi.spyOn(console, method).mockImplementation(() => { throw new Error("logger down") })
+    const rejections: unknown[] = []
+    const onRejection = (reason: unknown) => rejections.push(reason)
+    process.on("unhandledRejection", onRejection)
+    try {
+      if (method === "error") c.observe({}).subscribe(() => { throw new Error("subscriber bug") })
+      const items = c.getItems()
+      await c.init()
+      http.reply(URL_A, method === "warn" ? { status: 503 } : json(doc(item("one"))))
+      await expect(items).resolves.toBeDefined()
+      await settle()
+      expect(logger).toHaveBeenCalled()
+      expect(c.observe({}).loaded).toBe(true)
+      const next = c.refresh()
+      http.reply(URL_A, json(doc(item("two"))))
+      await next
+      await settle()
+      expect(c.observe({}).current.map((i) => i.id)).toEqual(["two"])
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(rejections).toEqual([])
+    } finally {
+      process.off("unhandledRejection", onRejection)
+    }
+  })
+
 })
 
 describe("interval and timeout", () => {
