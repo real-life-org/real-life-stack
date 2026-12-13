@@ -30,16 +30,21 @@ const isReaction = (item: Item) => hasItemType(item, "reaction")
 
 /**
  * The full class IRI of a reaction (base/v1). It is NOT resolved to
- * `reaction` anywhere in the stack yet, so an item stored with it has no
- * standing and is neither counted nor listed. It is used for one thing only:
- * taking back or switching one's reaction also deletes such an old own item,
- * as the hook did before it learned which items are reactions. Not a second
- * spelling of `isReaction`, and not for counting.
+ * `reaction` anywhere in the stack yet, so an item stored with it — alone or
+ * in a class list — has no standing and is neither counted nor listed. It is
+ * used for one thing only: taking back or switching one's reaction also
+ * deletes such an old own item, as the hook did before it learned which items
+ * are reactions. Matched as an exact class (`hasItemType`), never by
+ * similarity; the stored type is left as it is. Not a second spelling of
+ * `isReaction`, and not for counting.
  */
 const REACTION_CLASS_IRI = "https://real-life-stack.org/vocab/base/v1#Reaction"
 
-/** Own items cleaned up when reacting: reactions, plus old ones stored under the class IRI. */
-const isOwnReactionToClean = (item: Item) => isReaction(item) || (item.type as unknown) === REACTION_CLASS_IRI
+/**
+ * Own items cleaned up when reacting: items whose type contains `reaction`
+ * or the reaction class IRI (scalar or class list).
+ */
+const isOwnReactionToClean = (item: Item) => isReaction(item) || hasItemType(item, REACTION_CLASS_IRI)
 
 /**
  * What went wrong in the last attempt to react (`useReactions().error`).

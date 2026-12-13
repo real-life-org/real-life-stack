@@ -247,6 +247,37 @@ describe("an old own reaction stored under the full class IRI (as master did, it
       expect(pills(view)).toEqual(click === "👍" ? [] : ["❤️1*"])
     })
   }
+  const EXTRA = "https://example.org/vocab#Extra"
+  for (const [label, type] of [
+    ["class list [IRI, other]", [REACTION_IRI, EXTRA]],
+    ["class list [other, IRI]", [EXTRA, REACTION_IRI]],
+    ["class list [IRI]", [REACTION_IRI]],
+  ] as const) {
+    for (const click of ["👍", "❤️"]) {
+      it(`${label}: deleted on ${click === "👍" ? "taking back" : "switching"}; the comment and look-alike IRIs stay`, async () => {
+        const view = await mountReactions([
+          reaction("r-list", "👍", ME, "2026-01-01T00:00:01.000Z", [...type]),
+          reaction("r-short", "👍", ME, "2026-01-01T00:00:02.000Z"),
+          reaction("c-mine", "👍", ME, "2026-01-01T00:00:03.000Z", "comment"),
+          // Only similar: another host, a trailing slash. Not the reaction class.
+          reaction("x-host", "👍", ME, "2026-01-01T00:00:04.000Z", "https://real-life-stack.example/vocab/base/v1#Reaction"),
+          reaction("x-slash", "👍", ME, "2026-01-01T00:00:05.000Z", `${REACTION_IRI}/`),
+        ])
+        cleanup = view.unmount
+        expect(pills(view)).toEqual(["👍1*"])
+        expect(view.users().data).toHaveLength(1)
+
+        await act(async () => { await view.hook().react(click) })
+        await view.settle()
+
+        const left = await ownLeft(view)
+        expect(left).not.toContain("r-list")
+        expect(left).not.toContain("r-short")
+        expect(left).toEqual(expect.arrayContaining(["c-mine", "x-host", "x-slash"]))
+        expect(pills(view)).toEqual(click === "👍" ? [] : ["❤️1*"])
+      })
+    }
+  }
 })
 
 describe("lists from relation queries keep the shared order (unreadable createdAt counts as oldest)", () => {
