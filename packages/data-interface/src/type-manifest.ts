@@ -22,7 +22,9 @@ import {
   VOCAB_PROJECT,
   VOCAB_RESOURCE,
   VOCAB_TASK,
+  VOCAB_RELATION,
 } from "./vocab.js"
+import { SYSTEM_ITEM_TYPES } from "./item-types.js"
 import type { RelationPredicateDefinition } from "./relation-records.js"
 
 /** Which role THIS item plays on an edge. `either` is for symmetric
@@ -283,6 +285,33 @@ export const TOOLKIT_TYPE_LAYER: TypeManifestLayer = {
   definitions: TOOLKIT_TYPE_MANIFEST,
 }
 
+/**
+ * The vocabulary each system type's class lives in: `reaction` and `comment`
+ * in `base/v1` (Spec 06, Regel 2), `relation` in `relation/v1`. System types
+ * have no manifest entry — they are never offered as content types — but
+ * their classes have IRIs like every other, and an item may carry the full
+ * IRI (Regel 6: identity is the IRI). `normalizeItemType` resolves them here,
+ * so author binding, visibility and every type check see one class.
+ */
+const SYSTEM_TYPE_VOCABULARY: Readonly<Record<(typeof SYSTEM_ITEM_TYPES)[number], string>> = {
+  relation: VOCAB_RELATION,
+  reaction: VOCAB_BASE,
+  comment: VOCAB_BASE,
+}
+
+let systemIris: ReadonlyMap<string, string> | null = null
+
+/** Short name → class IRI of every system type (computed on first use: item-types imports this module). */
+function systemClassIris(): ReadonlyMap<string, string> {
+  systemIris ??= new Map(SYSTEM_ITEM_TYPES.map((id) => [id, defaultClassIri(id, [SYSTEM_TYPE_VOCABULARY[id]])]))
+  return systemIris
+}
+
+function systemTypeOfClassIri(iri: string): string | undefined {
+  for (const [id, classIri] of systemClassIris()) if (classIri === iri) return id
+  return undefined
+}
+
 /** Default class IRI: first vocabulary (or base/v1) plus the capitalised id. */
 function defaultClassIri(id: string, vocabularies: readonly string[]): string {
   const vocab = vocabularies[0] ?? VOCAB_BASE
@@ -335,7 +364,7 @@ export function normalizeItemType(type: string | readonly string[] | undefined):
   const m = getTypeManifest()
   const ergebnis: string[] = []
   for (const wert of roh) {
-    const kurz = m.ids.find((id) => m.get(id)?.classIri === wert) ?? wert
+    const kurz = m.ids.find((id) => m.get(id)?.classIri === wert) ?? systemTypeOfClassIri(wert) ?? wert
     if (!ergebnis.includes(kurz)) ergebnis.push(kurz)
   }
   return ergebnis
@@ -390,7 +419,7 @@ export function typeSpellings(type: string | readonly string[]): string[] {
   const m = getTypeManifest()
   const ergebnis: string[] = []
   for (const kurz of normalizeItemType(type)) {
-    const iri = m.get(kurz)?.classIri
+    const iri = m.get(kurz)?.classIri ?? systemClassIris().get(kurz)
     for (const s of iri ? [kurz, iri] : [kurz]) if (!ergebnis.includes(s)) ergebnis.push(s)
   }
   return ergebnis

@@ -1,4 +1,5 @@
 import type { Item, Relation, RelationRecord } from "./index.js"
+import { normalizeItemType } from "./type-manifest.js"
 
 /**
  * SignedClaims — author binding for relation records (spec 08 → "Autorbindung",
@@ -269,8 +270,21 @@ export const AUTHORIAL_ITEM_TYPES: ReadonlyMap<string, AuthorialItemType> = new 
   ["reaction", Object.freeze({ data: Object.freeze(["emoji"]), relations: Object.freeze(["reactsTo"]), proofRequired: false })],
 ])
 
-export function isAuthorialItemType(type: string): boolean {
-  return AUTHORIAL_ITEM_TYPES.has(type)
+/**
+ * The catalog entry of an item's class, whatever its spelling: short name,
+ * full class IRI or a class set (normalised centrally, Spec 06, Regel 6–8).
+ * A set with an authorial class is authorial.
+ */
+function authorialEntry(type: string | readonly string[]): AuthorialItemType | undefined {
+  for (const t of normalizeItemType(type)) {
+    const entry = AUTHORIAL_ITEM_TYPES.get(t)
+    if (entry) return entry
+  }
+  return undefined
+}
+
+export function isAuthorialItemType(type: string | readonly string[]): boolean {
+  return authorialEntry(type) !== undefined
 }
 
 /**
@@ -288,7 +302,7 @@ export function itemStanding(
   item: { type: string; data?: Record<string, unknown> },
   verdict: ClaimVerdict | undefined,
 ): ItemStanding | null {
-  const entry = AUTHORIAL_ITEM_TYPES.get(item.type)
+  const entry = authorialEntry(item.type)
   if (!entry) return null
   if (verdict === "valid" || verdict === "trusted") return "attested"
   if (item.data?.claim === undefined && !entry.proofRequired) return "unsigned"
@@ -306,8 +320,8 @@ export function standingCounts(standing: ItemStanding | null): boolean {
  * authorial predicates carry `relation-authorial`). The single source for
  * the authored-item guard; do not keep a parallel list.
  */
-export function isAuthoredItemType(type: string): boolean {
-  return type === "relation" || isAuthorialItemType(type)
+export function isAuthoredItemType(type: string | readonly string[]): boolean {
+  return normalizeItemType(type).includes("relation") || isAuthorialItemType(type)
 }
 
 /** The content of an authorial item: its content fields (null when absent)
@@ -327,7 +341,7 @@ type ContentSource = { type: string; data?: Record<string, unknown>; relations?:
  * null for types outside the catalog.
  */
 export function itemContent(item: ContentSource): ItemContent | null {
-  const entry = AUTHORIAL_ITEM_TYPES.get(item.type)
+  const entry = authorialEntry(item.type)
   if (!entry) return null
   const data: Record<string, unknown> = {}
   for (const field of entry.data) data[field] = item.data?.[field] ?? null

@@ -27,6 +27,7 @@
 
 import type { Item } from "./index.js"
 import type { ToolkitItemTypeId } from "./type-manifest"
+import { hasItemType, normalizeItemType } from "./type-manifest.js"
 
 // --- Shared Types ---
 
@@ -364,8 +365,9 @@ export interface ReactionRelations {
   }
 }
 
+/** An item of class `reaction`, in any spelling (short name, class IRI, class set). */
 export function isReaction(item: Item): item is ReactionItem {
-  return item.type === "reaction"
+  return hasItemType(item, "reaction")
 }
 
 // ============================================================
@@ -426,8 +428,9 @@ export interface CommentRelations {
   }
 }
 
+/** An item of class `comment`, in any spelling (short name, class IRI, class set). */
 export function isComment(item: Item): item is CommentItem {
-  return item.type === "comment"
+  return hasItemType(item, "comment")
 }
 
 // ============================================================
@@ -522,6 +525,8 @@ export const AGGREGATE_HIDDEN_ITEM_TYPES = [...SYSTEM_ITEM_TYPES, "feature"] as 
  * not silently miss the surfaces that should show it
  * (docs/spec/06-schema-composition.md → Modul-Konsequenzen).
  */
-export function isAggregateVisibleItemType(type: string): boolean {
-  return !(AGGREGATE_HIDDEN_ITEM_TYPES as readonly string[]).includes(type)
+export function isAggregateVisibleItemType(type: string | readonly string[]): boolean {
+  // Whatever the spelling (short name, class IRI, class set): an item that
+  // carries a hidden class is hidden (Spec 06, Regel 6–8).
+  return !normalizeItemType(type).some((t) => (AGGREGATE_HIDDEN_ITEM_TYPES as readonly string[]).includes(t))
 }
