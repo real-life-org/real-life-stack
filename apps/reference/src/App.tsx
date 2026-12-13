@@ -254,7 +254,10 @@ export function ProfilePanelHost({
       {profile && (
         // Two concrete branches so the discriminated union narrows:
         // edit carries onSave, view forbids it.
-        isOwn ? (
+        // Bearbeiten nur mit ProfileCapable: ohne die Faehigkeit haette
+        // Speichern kein Ziel — auch ein `?profile=<eigene ID>` oeffnet dann
+        // die Leseansicht (Spec 03).
+        isOwn && hasProfile(connector) ? (
           <ProfilePanelContent
             key={profile.did}
             mode="edit"
@@ -270,7 +273,7 @@ export function ProfilePanelHost({
             mode="view"
             profile={profile}
             onClose={onClose}
-            onAddContact={onAddContact && userId ? () => onAddContact(userId) : undefined}
+            onAddContact={onAddContact && userId && !isOwn ? () => onAddContact(userId) : undefined}
             contactStatus={userId ? contactStatusFor?.(userId) : undefined}
             contactDirection={userId ? contactDirectionFor?.(userId) : undefined}
           />

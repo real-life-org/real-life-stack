@@ -124,3 +124,38 @@ describe("ProfilePanelHost — eigene Bio kommt aus dem Profil-Item", () => {
     expect([...document.querySelectorAll("input")].some((el) => el.value === "Anton")).toBe(true)
   })
 })
+
+/**
+ * Das eigene Profil ist nur mit `ProfileCapable` ein Editor. Ohne die
+ * Faehigkeit hat Speichern kein Ziel — das Formular schloesse wie nach
+ * Erfolg und behielte nichts. Auch ein `?profile=<eigene ID>` in der URL
+ * oeffnet dann die Leseansicht (Spec 03; Spec 12).
+ */
+describe("ProfilePanelHost — eigenes Profil ohne ProfileCapable", () => {
+  function ohneProfil() {
+    const full = makeConnector("egal") as unknown as Record<string, unknown>
+    for (const key of ["getMyProfile", "observeMyProfile", "updateMyProfile", "setFieldVisibility", "getPublicProfile", "syncProfile", "isProfileSyncPending", "observeProfileShares", "acceptSpace", "declineSpace", "shareProfile", "revokeProfileShare"]) delete full[key]
+    return full as unknown as DataInterface
+  }
+  async function zeige(connector: DataInterface) {
+    host = document.createElement("div")
+    document.body.appendChild(host)
+    root = createRoot(host)
+    await act(async () => {
+      root!.render(<ProfilePanelHost userId={ME.id} currentUser={ME} connector={connector} onSaveProfile={async () => {}} onClose={() => {}} />)
+    })
+    await act(async () => { await Promise.resolve() })
+  }
+  const nameFeld = () => [...document.querySelectorAll("input")].find((el) => el.value === "Anton") ?? null
+
+  it("mit ProfileCapable oeffnet das eigene Profil als Editor", async () => {
+    await zeige(makeConnector("egal"))
+    expect(nameFeld()).not.toBeNull()
+  })
+
+  it("ohne ProfileCapable oeffnet das eigene Profil lesend", async () => {
+    await zeige(ohneProfil())
+    expect(document.body.textContent).toContain("Anton")
+    expect(nameFeld()).toBeNull()
+  })
+})
