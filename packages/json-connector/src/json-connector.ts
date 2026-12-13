@@ -381,6 +381,12 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
    * or dispose, whichever comes first, and a later answer reaches nothing.
    * Only then can the next request of the source start. Answers "reload"
    * when a 304 confirmed a state that is no longer the shown one.
+   *
+   * The new state is published in one step: what each source shows and
+   * waits for, the statuses, the read indexes and the observable version.
+   * Only after that does anything run that can reach foreign code
+   * (warnings, waiting getters, deferred fetches); observers run later in
+   * their microtask.
    */
   #commit(source: Runtime, outcome: Outcome): "done" | "reload" {
     if (this.#disposed) return "done"
@@ -397,10 +403,13 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
       else source.first = prepared
     }
     source.firstSettled = true
-    if (!this.#pictured && this.#sources.every((s) => s.firstSettled)) this.#drawFirstPicture()
-    for (const each of this.#sources) this.#updateStatus(each)
+    const afterwards = !this.#pictured && this.#sources.every((s) => s.firstSettled) ? this.#drawFirstPicture() : []
+    const warnings = this.#sources.map((each) => this.#updateStatus(each)).filter((w): w is string => w !== null)
     this.#rebuild()
     this.#changed()
+    // Published. From here on foreign code may run.
+    for (const warning of warnings) console.warn(warning)
+    for (const action of afterwards) action()
     return "done"
   }
 
@@ -441,9 +450,11 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
    * Spec 13, rule 1: once every source ended its first attempt, one pass in
    * configuration order over the first answers. A document applies unless
    * it brings an id a source accepted before it; otherwise it waits.
-   * Afterwards the loads asked for in the meantime start.
+   * Returns what follows once the picture is published: the waiting
+   * getters resolve, the loads asked for in the meantime start, intervals
+   * begin.
    */
-  #drawFirstPicture(): void {
+  #drawFirstPicture(): (() => void)[] {
     this.#pictured = true
     for (const source of this.#sources) {
       const first = source.first
@@ -452,11 +463,13 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
       if (this.#conflict(source, first)) source.waiting = first
       else this.#show(source, first)
     }
-    this.#settlePicture()
-    for (const source of this.#sources) {
-      if (source.deferred) source.deferred.start()
-      else this.#plan(source)
-    }
+    return [
+      () => this.#settlePicture(),
+      ...this.#sources.map((source) => () => {
+        if (source.deferred) source.deferred.start()
+        else this.#plan(source)
+      }),
+    ]
   }
 
   /**
@@ -511,11 +524,10 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
    * `failed` once its first attempt failed. Afterwards the error of the
    * last attempt comes before a waiting document's `collision`.
    */
-  #updateStatus(source: Runtime): void {
+  #updateStatus(source: Runtime): string | null {
     if (!this.#pictured) {
       const error = source.firstSettled ? source.lastError : null
-      this.#setStatus(source, error ? { id: source.id, state: "failed", error } : { id: source.id, state: "loading" })
-      return
+      return this.#setStatus(source, error ? { id: source.id, state: "failed", error } : { id: source.id, state: "loading" })
     }
     const conflict = source.waiting ? this.#conflict(source, source.waiting) : null
     const collision: SourceError | null = conflict
@@ -523,7 +535,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
       : null
     const error = source.lastError ?? collision
     const lastGoodAt = source.shown?.takenAt
-    this.#setStatus(source, {
+    return this.#setStatus(source, {
       id: source.id,
       state: source.shown ? (error ? "stale" : "ok") : "failed",
       ...(lastGoodAt ? { lastGoodAt } : {}),
@@ -531,17 +543,21 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     })
   }
 
-  /** Replaces the status object only when something differs, and warns once per new error. */
-  #setStatus(source: Runtime, next: SourceStatus): void {
+  /**
+   * Replaces the status object only when something differs. Answers the
+   * warning for a new error (once per error, not on every repetition),
+   * which #commit writes after the state is published.
+   */
+  #setStatus(source: Runtime, next: SourceStatus): string | null {
     if (JSON.stringify(next) !== JSON.stringify(source.status)) source.status = deepFreeze(next)
     if (!next.error) {
       source.warned = null
-      return
+      return null
     }
     const signature = JSON.stringify(next.error)
-    if (signature === source.warned) return
+    if (signature === source.warned) return null
     source.warned = signature
-    console.warn(`[json-connector] source "${source.id}": ${next.error.kind}: ${next.error.message}`)
+    return `[json-connector] source "${source.id}": ${next.error.kind}: ${next.error.message}`
   }
 
   #rebuild(): void {

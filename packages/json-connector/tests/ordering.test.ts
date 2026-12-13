@@ -402,6 +402,91 @@ describe("no app code after the end of a request (review #664)", () => {
   })
 })
 
+describe("foreign code sees only a whole state (review #664, round 3)", () => {
+  const picture = (c: JsonConnector) => {
+    const all = c.observe({})
+    return { loaded: all.loaded, items: all.current.map((i) => i.id), states: c.observeSourceStatus().current.map((st) => st.state) }
+  }
+
+  it("a deferred fetch started by the first picture reads the whole first picture", async () => {
+    const inner = http.fetch
+    const seen: unknown[] = []
+    let c!: JsonConnector
+    c = connect({
+      sources: [{ id: "a", url: URL_A }, { id: "b", url: URL_B }],
+      fetch: (input, init) => {
+        if (http.requests.length >= 2) seen.push(picture(c))
+        return inner(input, init)
+      },
+    })
+    await c.init()
+    http.reply(URL_A, json(doc(item("a"))))
+    await settle()
+    const again = c.refresh("a")
+    http.reply(URL_B, json(doc(item("x"))))
+    await settle()
+    expect(seen).toEqual([{ loaded: true, items: ["a", "x"], states: ["ok", "ok"] }])
+    http.reply(URL_A, json(doc(item("a"))))
+    await again
+  })
+
+  it("a warning reads the state it warns about", async () => {
+    const seen: unknown[] = []
+    let c!: JsonConnector
+    vi.mocked(console.warn).mockImplementation(() => { seen.push(picture(c)) })
+    c = connect({ sources: [{ id: "a", url: URL_A }, { id: "b", url: URL_B }] })
+    await c.init()
+    http.reply(URL_A, json(doc(item("x"))))
+    http.reply(URL_B, json(doc(item("x"))))
+    await settle()
+    expect(seen).toEqual([{ loaded: true, items: ["x"], states: ["ok", "failed"] }])
+  })
+
+  it("a transform reads the last published state", async () => {
+    const seen: unknown[] = []
+    let c!: JsonConnector
+    c = connect({ sources: [{ id: "a", url: URL_A, transform: (raw) => { seen.push(picture(c)); return raw } }] })
+    await c.init()
+    http.reply(URL_A, json(doc(item("one"))))
+    await settle()
+    const done = c.refresh()
+    http.reply(URL_A, json(doc(item("two"))))
+    await done
+    expect(seen).toEqual([
+      { loaded: false, items: [], states: ["loading"] },
+      { loaded: true, items: ["one"], states: ["ok"] },
+    ])
+  })
+
+  it("a subscriber reads the whole new state in every view, status included", async () => {
+    const c = connect({ sources: [{ id: "a", url: URL_A }, { id: "b", url: URL_B }] })
+    await c.init()
+    const seen: unknown[] = []
+    c.observe({ source: "b" }).subscribe(() => seen.push(picture(c)))
+    http.reply(URL_A, json(doc(item("a"))))
+    http.reply(URL_B, json(doc(item("x"))))
+    await settle()
+    expect(seen).toEqual([{ loaded: true, items: ["a", "x"], states: ["ok", "ok"] }])
+  })
+
+  it("code after getItems and refresh resolve reads the whole state", async () => {
+    const c = connect({ sources: [{ id: "a", url: URL_A }, { id: "b", url: URL_B }] })
+    await c.init()
+    const seen: unknown[] = []
+    void c.getItems().then(() => seen.push(picture(c)))
+    http.reply(URL_A, json(doc(item("a"))))
+    http.reply(URL_B, json(doc(item("x"))))
+    await settle()
+    const done = c.refresh("b").then(() => seen.push(picture(c)))
+    http.reply(URL_B, json(doc(item("y"))))
+    await done
+    expect(seen).toEqual([
+      { loaded: true, items: ["a", "x"], states: ["ok", "ok"] },
+      { loaded: true, items: ["a", "y"], states: ["ok", "ok"] },
+    ])
+  })
+})
+
 describe("interval and timeout", () => {
   it("without intervalMs a source loads once and then only on refresh()", async () => {
     const c = connect()
