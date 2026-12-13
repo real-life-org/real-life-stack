@@ -141,16 +141,15 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
   readonly #picture = new Promise<void>((resolve) => { this.#settlePicture = resolve })
 
   constructor(options: JsonConnectorOptions) {
-    const sources = readSources(options?.sources)
-    this.#maxBytes = positiveInteger(options.maxBytes, DEFAULT_MAX_BYTES, "maxBytes")
-    const timeoutMs = positiveInteger(options.timeoutMs, DEFAULT_TIMEOUT_MS, "timeoutMs")
-    const injected = options.fetch
-    if (injected !== undefined && typeof injected !== "function") throw new TypeError("fetch is not a function")
+    // The whole configuration is checked here, once; nothing later checks again.
+    const config = readOptions(options)
+    this.#maxBytes = config.maxBytes
+    const injected = config.fetch
     this.#fetch = injected ?? ((input, init) => globalThis.fetch(input, init))
-    this.#sources = sources.map((source) => {
+    this.#sources = config.sources.map((source) => {
       return {
         ...source,
-        timeoutMs: source.timeoutMs ?? timeoutMs,
+        timeoutMs: source.timeoutMs ?? config.timeoutMs,
         timer: null,
         first: null,
         shown: null,
@@ -807,32 +806,78 @@ interface SourceConfig {
   timeoutMs: number | undefined
 }
 
-const MIN_INTERVAL_MS = 10_000
+interface Config {
+  sources: SourceConfig[]
+  fetch: typeof fetch | undefined
+  maxBytes: number
+  timeoutMs: number
+}
 
-/** Reads the configuration once; the connector keeps its own copy. */
+const MIN_INTERVAL_MS = 10_000
+/** The longest delay a timer holds: Node and browsers run a longer one after 1 ms. */
+const MAX_TIMER_MS = 2_147_483_647
+const OPTION_FIELDS = new Set(["sources", "fetch", "maxBytes", "timeoutMs"])
+const SOURCE_FIELDS = new Set(["id", "url", "transform", "intervalMs", "timeoutMs"])
+
+/**
+ * Reads and checks the whole configuration, once, when the connector is
+ * made; the connector keeps its own copy. Every field that is not right
+ * is refused with its name, its value and the bound it breaks, rather
+ * than misbehaving later (issue #672: a timer above MAX_TIMER_MS fires
+ * after 1 ms). Unknown fields are refused too: a typo like intervalMS
+ * would otherwise turn the interval off without a word.
+ */
+function readOptions(options: unknown): Config {
+  if (typeof options !== "object" || options === null) throw new TypeError("JsonConnector options must be an object")
+  const given = options as Record<string, unknown>
+  for (const key of Object.keys(given)) {
+    if (!OPTION_FIELDS.has(key)) throw new TypeError(`unknown option "${key}"; known: ${[...OPTION_FIELDS].join(", ")}`)
+  }
+  const fetchGiven = given.fetch
+  if (fetchGiven !== undefined && typeof fetchGiven !== "function") throw new TypeError("fetch must be a function")
+  return {
+    sources: readSources(given.sources),
+    fetch: fetchGiven as typeof fetch | undefined,
+    maxBytes: integerIn(given.maxBytes, "maxBytes", 1, Number.MAX_SAFE_INTEGER) ?? DEFAULT_MAX_BYTES,
+    timeoutMs: integerIn(given.timeoutMs, "timeoutMs", 1, MAX_TIMER_MS) ?? DEFAULT_TIMEOUT_MS,
+  }
+}
+
 function readSources(value: unknown): SourceConfig[] {
   if (!Array.isArray(value) || value.length === 0) throw new TypeError("sources must be a non-empty list")
   const ids = new Set<string>()
   return value.map((source: unknown, index) => {
     if (typeof source !== "object" || source === null) throw new TypeError(`sources[${index}] is not an object`)
-    const { id, url, transform, intervalMs, timeoutMs } = source as Record<string, unknown>
+    const given = source as Record<string, unknown>
+    const { id, url, transform, intervalMs, timeoutMs } = given
     if (typeof id !== "string" || id === "") throw new TypeError(`sources[${index}].id must be a non-empty string`)
+    const name = `sources[${index}] ("${id}")`
+    for (const key of Object.keys(given)) {
+      if (!SOURCE_FIELDS.has(key)) throw new TypeError(`${name}: unknown field "${key}"; known: ${[...SOURCE_FIELDS].join(", ")}`)
+    }
     if (ids.has(id)) throw new TypeError(`source id "${id}" appears twice`)
     ids.add(id)
-    if (typeof url !== "string" || url === "") throw new TypeError(`sources[${index}].url must be a non-empty string`)
-    if (transform !== undefined && typeof transform !== "function") throw new TypeError(`sources[${index}].transform is not a function`)
+    if (typeof url !== "string" || url === "") throw new TypeError(`${name}.url must be a non-empty string`)
+    if (transform !== undefined && typeof transform !== "function") throw new TypeError(`${name}.transform must be a function`)
     // Called on the object it came with, read once.
     const bound = transform === undefined ? undefined : (transform as (raw: unknown) => unknown).bind(source)
-    if (intervalMs !== undefined && (typeof intervalMs !== "number" || !Number.isInteger(intervalMs) || intervalMs < MIN_INTERVAL_MS)) {
-      throw new TypeError(`sources[${index}].intervalMs must be an integer of at least ${MIN_INTERVAL_MS}`)
+    return {
+      id,
+      url,
+      transform: bound,
+      intervalMs: integerIn(intervalMs, `${name}.intervalMs`, MIN_INTERVAL_MS, MAX_TIMER_MS),
+      timeoutMs: integerIn(timeoutMs, `${name}.timeoutMs`, 1, MAX_TIMER_MS),
     }
-    return { id, url, transform: bound, intervalMs, timeoutMs: positiveInteger(timeoutMs, undefined, `sources[${index}].timeoutMs`) }
   })
 }
 
-function positiveInteger<F extends number | undefined>(value: unknown, fallback: F, name: string): number | F {
-  if (value === undefined) return fallback
-  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) throw new TypeError(`${name} must be a positive integer`)
+/** An optional whole number within [min, max]; undefined when not given. */
+function integerIn(value: unknown, name: string, min: number, max: number): number | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) {
+    const shown = typeof value === "number" ? String(value) : JSON.stringify(value)
+    throw new TypeError(`${name} is ${shown}; it must be a whole number from ${min} to ${max}${max === MAX_TIMER_MS ? " (the longest delay a timer holds)" : ""}`)
+  }
   return value
 }
 

@@ -67,11 +67,12 @@ A source whose server speaks its own JSON brings a pure function from that JSON 
 ## Loading
 
 - **Once by default.** Without `intervalMs` a source is loaded by `init()` and afterwards only by `refresh()`.
-- **Interval.** With `intervalMs` (at least 10 000) the next request follows that long after the previous one ended. The first interval of a source that finished its first attempt early begins with the common first picture.
+- **Interval.** With `intervalMs` (10 000 to 2 147 483 647) the next request follows that long after the previous one ended. The first interval of a source that finished its first attempt early begins with the common first picture.
 - **Hidden page.** While `document.visibilityState` is `hidden`, the interval rests; when the page becomes visible, every source with an interval is asked at once. Without a `document` (Node) the interval runs on.
 - **Conditional requests.** Requests carry `If-None-Match` and `If-Modified-Since` from the `ETag` and `Last-Modified` of the state the source shows; validators of a document that waits are not sent. A `304` confirms the state whose validators were sent and notifies no item observer; if the source no longer shows that state, it is loaded again without validators.
 - **One request per source.** `refresh()` during a request waits for it instead of starting a second one, also when called from inside `fetch`. Each request ends once, whatever is thrown: by its answer, its timeout (`timeoutMs` of the connector, default 15 s, or of the source) or `dispose()`. During the first load a `refresh()` of a source that has already answered runs after the first picture. After the timeout or `dispose()` a late answer is not read and `transform` is not called.
 - **Size.** `maxBytes` (default 5 MiB) is counted while the body is read, also without `Content-Length`.
+- **Configuration.** The connector checks its whole configuration when it is made and refuses, with field, value and bound, anything outside these bounds: `intervalMs` 10 000 to 2 147 483 647, `timeoutMs` (of the connector or a source) 1 to 2 147 483 647, `maxBytes` 1 to `Number.MAX_SAFE_INTEGER`, whole numbers only; unknown fields are refused too. 2 147 483 647 ms (about 24.8 days) is the longest delay a timer holds; a longer one would run after 1 ms.
 
 ## Errors and `loaded`
 

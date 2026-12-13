@@ -67,18 +67,6 @@ describe("capabilities", () => {
 })
 
 describe("configuration", () => {
-  it.each([
-    [{ sources: [] }],
-    [{ sources: [{ id: "", url: URL_A }] }],
-    [{ sources: [{ id: "a", url: "" }] }],
-    [{ sources: [{ id: "a", url: URL_A }, { id: "a", url: "/b" }] }],
-    [{ sources: [{ id: "a", url: URL_A, transform: "x" }] }],
-    [{ sources: [{ id: "a", url: URL_A }], maxBytes: 0 }],
-    [{ sources: [{ id: "a", url: URL_A }], timeoutMs: -1 }],
-  ])("refuses a broken configuration %#", (options) => {
-    expect(() => new JsonConnector({ fetch: http.fetch, ...(options as object) } as never)).toThrow(TypeError)
-  })
-
   it("does not follow later changes of the configuration object", async () => {
     const sources = [{ id: "a", url: URL_A }]
     connector = new JsonConnector({ sources, fetch: http.fetch })

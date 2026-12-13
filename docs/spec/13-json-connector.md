@@ -14,6 +14,20 @@ Code-Referenzen:
 
 Der Connector implementiert den Kern aus [02-data-interface.md](02-data-interface.md), `RelationCapable` und `UserLookup` ([03-capabilities.md](03-capabilities.md)). Er schreibt nicht, kennt keine Gruppen und keine Anmeldung. Die Items aller Quellen eines Connectors bilden einen Space; `item:`-Verweise zwischen den Quellen gelten darum als Verweise im selben Space ([04-items-relations-groups-spaces.md](04-items-relations-groups-spaces.md)).
 
+## Konfiguration
+
+Die Konfiguration MUSS beim Anlegen des Connectors vollständig geprüft werden; was nicht stimmt, wird mit Feld, Wert und Grenze abgelehnt, statt später falsch zu wirken. Unbekannte Felder werden ebenso abgelehnt.
+
+| Feld | Erlaubt |
+|---|---|
+| `sources` | nicht leere Liste; je Quelle `id` (nicht leerer String, eindeutig), `url` (nicht leerer String), wahlfrei `transform` (Funktion), `intervalMs`, `timeoutMs` |
+| `intervalMs` | ganze Zahl von 10 000 bis 2 147 483 647 |
+| `timeoutMs` (Connector und Quelle) | ganze Zahl von 1 bis 2 147 483 647 |
+| `maxBytes` | ganze Zahl von 1 bis `Number.MAX_SAFE_INTEGER` |
+| `fetch` | Funktion |
+
+2 147 483 647 ms (rund 24,8 Tage) ist die längste Verzögerung, die ein Timer hält; ein längerer Wert liefe in Node und im Browser schon nach 1 ms ab.
+
 ## Das Dokument
 
 ```json

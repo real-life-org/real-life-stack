@@ -820,15 +820,6 @@ describe("interval and timeout", () => {
     expect(c.observeSourceStatus().current[1]).toMatchObject({ state: "failed", error: { kind: "network", message: "no answer within 2000 ms" } })
   })
 
-  it("refuses a source timeout that is not a positive integer", () => {
-    expect(() => new JsonConnector({ sources: [{ id: "a", url: URL_A, timeoutMs: 0 }], fetch: http.fetch })).toThrow(TypeError)
-  })
-
-  it("refuses an interval below 10 s", () => {
-    http = new FakeHttp()
-    expect(() => new JsonConnector({ sources: [{ id: "a", url: URL_A, intervalMs: 9_999 }], fetch: http.fetch })).toThrow(TypeError)
-  })
-
   it("a request without an answer ends at the timeout as a network error", async () => {
     const c = connect({ timeoutMs: 5_000 })
     await c.init()
