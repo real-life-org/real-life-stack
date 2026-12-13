@@ -101,7 +101,7 @@ export function ItemDetailView({
   // Regel 1) und ob es Beziehungen hat, die es dort halten (Regel 5) —
   // gelesen nur im Bearbeiten.
   const itemGroup = item && hasItemGroups(connector) ? connector.getItemGroupId(item.id) : null
-  const hasBindings = useItemHasBindings(mode === "edit" ? (item ?? null) : null, itemGroup)
+  const hasBindings = useItemHasBindings(mode === "edit" && perms.canEdit ? (item ?? null) : null, itemGroup)
   const changeMode = useCallback(
     (next: "read" | "edit") => {
       onModeChange?.(next)
@@ -137,7 +137,11 @@ export function ItemDetailView({
     canMove,
     hasBindings === false ? undefined : itemBindingsReason(),
   )
-  const canEdit = composerTypes.length > 0 && !frozen
+  const canEdit = composerTypes.length > 0 && !frozen && perms.canEdit
+  // Der wirksame Modus: Bearbeiten nur, wenn es erlaubt und moeglich ist —
+  // ein `?edit` in der URL allein oeffnet kein Formular (Spec 03, Regel 5:
+  // `!isWritable()` ⇒ keine Edit-Rechte). Sonst die Leseansicht.
+  const effectiveMode = mode === "edit" && canEdit ? "edit" : "read"
 
   // Pre-fill the group widget with the item's ACTUAL group/space (not just the
   // config's defaultGroup = current space) so editing in the aggregate view
@@ -161,12 +165,12 @@ export function ItemDetailView({
   return (
     <ItemDetailPanel
       itemId={item.id}
-      editing={mode === "edit"}
+      editing={effectiveMode === "edit"}
       renderCommentReactions={renderCommentReactions}
       focusComposer={focusComposer}
       onComposerFocused={onComposerFocused}
     >
-      {mode === "read" ? (
+      {effectiveMode === "read" ? (
         renderRead(item, actions)
       ) : (
         <>

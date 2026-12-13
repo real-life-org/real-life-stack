@@ -439,7 +439,9 @@ export function AppFrame({ routing, fallbackModule, openProfile, navbarEnd, noAc
         )}
 
         <ContactsDialog
-          open={overlay.top === "contacts"}
+          // Nur mit ContactManager — auch ein `?dialog=contacts` in der URL
+          // oeffnet sonst nichts (Spec 03; wie der Menuepunkt oben).
+          open={supportsContacts && overlay.top === "contacts"}
           onOpenChange={(open) => { if (!open) overlay.pop() }}
           activeContacts={activeContacts}
           pendingContacts={pendingContacts}

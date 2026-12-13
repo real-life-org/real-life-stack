@@ -717,6 +717,7 @@ export const de = {
   "kanban.createTask": "Task erstellen",
   "kanban.merged": "Zusammengeführt",
   "kanban.byGroup": "Nach Gruppe",
+  "kanban.grouping": "Gruppierung",
   "kanban.quickFilter": "Schnellfilter",
   "kanban.myTasksOnly": "Nur meine Aufgaben",
   "kanban.planned.editColumns": "Spalten bearbeiten",
