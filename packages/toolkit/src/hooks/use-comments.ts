@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useMemo, useReducer, useState, startTransition } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import type { Item, RelatedItemsOptions } from "@real-life/data-interface"
 import { isWritable, hasRelations, hasUserLookup, isAuthenticatable, deriveContext } from "@real-life/data-interface"
 import { useOptionalConnector, useConnector } from "./connector-context"
+import { useObservableSnapshot } from "./use-observable-snapshot"
 import { standingMark, useCanVerifyItems, useItemStandings, type StandingMark } from "./use-item-standing"
 
 const NO_COMMENT_ITEMS: Item[] = []
+const NO_REPLIES: CommentWithAuthor[] = []
 
 /** A comment with resolved author info, for UI rendering. */
 export interface CommentWithAuthor {
@@ -79,22 +81,10 @@ export function useComments(itemId: string): UseCommentsResult {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connector, supportsRelations, itemId, optionsKey])
 
-  const [relatedItems, setAllComments] = useState<Item[]>(observable?.current ?? [])
-  // `markLoaded` meldet sich mit demselben Wert — der State bliebe gleich und
-  // React wuerde nicht neu rendern. Der Zaehler erzwingt es, damit `isLoading`
-  // den Wechsel „laedt" → „geladen und leer" sieht (wie `useItems`).
-  const [, rerender] = useReducer((n: number) => n + 1, 0)
-  const update = useCallback((items: Item[]) => startTransition(() => { setAllComments(items); rerender() }), [])
-
-  useEffect(() => {
-    if (!observable) {
-      setAllComments(NO_COMMENT_ITEMS)
-      return
-    }
-    setAllComments(observable.current)
-    rerender()
-    return observable.subscribe(update)
-  }, [observable, update])
+  // Wert und `loaded` aus demselben Observable (Spec 02, Observable): Beim
+  // Wechsel des Items oder Connectors zeigt schon der erste Commit die neue
+  // Quelle; ohne RelationCapable sofort leer und nicht ladend.
+  const { data: relatedItems, isLoading } = useObservableSnapshot(observable, NO_COMMENT_ITEMS)
 
   // Standing per comment: marks for unsigned/altered, and invalid comments
   // without a claim are not shown at all.
@@ -214,9 +204,7 @@ export function useComments(itemId: string): UseCommentsResult {
     allComments,
     marks,
     authors: resolvedAuthors,
-    // Aus `loaded` des Observables, nicht „Liste leer" (Spec 02, Observable,
-    // Regel 4); ohne RelationCapable gibt es nichts zu laden.
-    isLoading: observable?.loaded === false,
+    isLoading,
     canComment,
     createComment,
   }
@@ -246,14 +234,16 @@ export function useReplies(itemId: string, commentId: string): UseRepliesResult 
   const connector = useConnector()
   const supportsRelations = hasRelations(connector)
 
-  const [replies, setReplies] = useState<CommentWithAuthor[]>([])
-  const [isLoading, setIsLoading] = useState(true)
+  // Die Antwort gehoert zu ihrer Anfrage: Wechselt Item, Kommentar oder
+  // Connector, laedt schon der erste Commit neu und zeigt nichts Altes.
+  const quelle = useMemo(() => ({ connector, itemId, commentId }), [connector, itemId, commentId])
+  const [geladen, setGeladen] = useState<{ quelle: typeof quelle; replies: CommentWithAuthor[] } | null>(null)
+  const fertig = geladen?.quelle === quelle
+  const replies = fertig ? geladen.replies : NO_REPLIES
+  const isLoading = supportsRelations && !fertig
 
   useEffect(() => {
-    if (!hasRelations(connector)) {
-      setIsLoading(false)
-      return
-    }
+    if (!hasRelations(connector)) return
 
     const relConnector = connector
     let cancelled = false
@@ -289,18 +279,15 @@ export function useReplies(itemId: string, commentId: string): UseRepliesResult 
           })
         )
 
-        if (!cancelled) {
-          setReplies(resolved)
-          setIsLoading(false)
-        }
+        if (!cancelled) setGeladen({ quelle, replies: resolved })
       } catch {
-        if (!cancelled) setIsLoading(false)
+        if (!cancelled) setGeladen({ quelle, replies: NO_REPLIES })
       }
     }
 
     load()
     return () => { cancelled = true }
-  }, [connector, supportsRelations, itemId, commentId])
+  }, [connector, quelle, itemId, commentId])
 
   // Same standing rule as useComments: mark unsigned/altered, hide invalid
   // replies without a claim.

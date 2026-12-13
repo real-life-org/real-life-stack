@@ -1,7 +1,11 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState, startTransition } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { Item } from "@real-life/data-interface"
 import { isWritable, hasRelations, hasUserLookup, isAuthenticatable, deriveContext } from "@real-life/data-interface"
 import { useConnector } from "./connector-context"
+import { useObservableSnapshot } from "./use-observable-snapshot"
+
+const NO_REACTION_ITEMS: Item[] = []
+const NO_ENTRIES: Array<{ user: ReactionUser; item: Item }> = []
 import { standingMark, standingStateCounts, useCanVerifyItems, useItemStandings } from "./use-item-standing"
 
 /** Aggregated reaction for a single emoji. */
@@ -57,7 +61,10 @@ export function useReactions(itemId: string): UseReactionsResult {
     () => (canRelate ? connector.observeRelatedItems(itemId, "reactsTo", { direction: "to" }) : null),
     [canRelate, connector, itemId],
   )
-  const [relatedReactions, setReactionItems] = useState<Item[]>(relatedObservable?.current ?? [])
+  // Wert und `loaded` aus demselben Observable (Spec 02, Observable): Beim
+  // Wechsel des Items oder Connectors zeigt schon der erste Commit die neue
+  // Quelle; ohne RelationCapable sofort leer und nicht ladend.
+  const { data: relatedReactions, isLoading } = useObservableSnapshot(relatedObservable, NO_REACTION_ITEMS)
   // Only reactions that count (spec 08 → Beleg erforderlich: attested or
   // unsigned) — invalid ones and those still being verified do not.
   const standings = useItemStandings(relatedReactions)
@@ -65,15 +72,6 @@ export function useReactions(itemId: string): UseReactionsResult {
     () => relatedReactions.filter((reaction) => standingStateCounts(standings.get(reaction.id))),
     [relatedReactions, standings],
   )
-  // Neu rendern auch, wenn nur `loaded` kippt (`markLoaded` meldet denselben
-  // Wert) — sonst bliebe `isLoading` stehen (wie `useItems`).
-  const [, rerender] = useReducer((n: number) => n + 1, 0)
-  useEffect(() => {
-    if (!relatedObservable) return
-    setReactionItems(relatedObservable.current)
-    rerender()
-    return relatedObservable.subscribe((items) => startTransition(() => { setReactionItems(items); rerender() }))
-  }, [relatedObservable])
 
   const [currentUserId, setCurrentUserId] = useState<string | undefined>(undefined)
   useEffect(() => {
@@ -198,9 +196,7 @@ export function useReactions(itemId: string): UseReactionsResult {
   return {
     data: reactions,
     react,
-    // Aus `loaded` des Observables (Spec 02, Observable, Regel 4); ohne
-    // RelationCapable gibt es nichts zu laden.
-    isLoading: relatedObservable?.loaded === false,
+    isLoading,
     canReact,
   }
 }
@@ -240,14 +236,17 @@ export function useReactionUsers(itemId: string, emojiFilter?: string): UseReact
   const connector = useConnector()
   const canRelate = hasRelations(connector)
   const canAuth = isAuthenticatable(connector)
-  const [entries, setUsers] = useState<Array<{ user: ReactionUser; item: Item }>>([])
-  const [isLoading, setIsLoading] = useState(true)
+  // Die Antwort gehoert zu ihrer Anfrage: Wechselt Item, Filter oder
+  // Connector, laedt schon der erste Commit neu und zeigt nichts Altes.
+  type Entry = { user: ReactionUser; item: Item }
+  const quelle = useMemo(() => ({ connector, itemId, emojiFilter }), [connector, itemId, emojiFilter])
+  const [geladen, setGeladen] = useState<{ quelle: typeof quelle; entries: Entry[] } | null>(null)
+  const fertig = geladen?.quelle === quelle
+  const entries = fertig ? geladen.entries : NO_ENTRIES
+  const isLoading = canRelate && !fertig
 
   useEffect(() => {
-    if (!hasRelations(connector)) {
-      setIsLoading(false)
-      return
-    }
+    if (!hasRelations(connector)) return
 
     const relConnector = connector
     let cancelled = false
@@ -296,20 +295,15 @@ export function useReactionUsers(itemId: string, emojiFilter?: string): UseReact
           })
         )
 
-        if (!cancelled) {
-          setUsers(resolvedUsers)
-          setIsLoading(false)
-        }
+        if (!cancelled) setGeladen({ quelle, entries: resolvedUsers })
       } catch {
-        if (!cancelled) {
-          setIsLoading(false)
-        }
+        if (!cancelled) setGeladen({ quelle, entries: NO_ENTRIES })
       }
     }
 
     load()
     return () => { cancelled = true }
-  }, [connector, canRelate, canAuth, itemId, emojiFilter])
+  }, [connector, quelle, canAuth, itemId, emojiFilter])
 
   // Same rule as useReactions: only counting reactions, unsigned ones marked.
   const loadedItems = useMemo(() => entries.map((entry) => entry.item), [entries])

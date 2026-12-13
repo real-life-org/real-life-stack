@@ -15,6 +15,7 @@ import {
 } from "@real-life/data-interface"
 import { useConnector } from "./connector-context"
 import { useCountingContentHashes } from "./use-item-standing"
+import { useObservableSnapshot } from "./use-observable-snapshot"
 import { useResonancePopulation } from "./use-resonance-population"
 
 /**
@@ -38,6 +39,8 @@ function verdictKey(record: RelationRecord): string | null {
 }
 
 const EMPTY_VERDICTS: ReadonlyMap<string, ClaimVerdict> = new Map()
+const NO_RECORDS: RelationRecord[] = []
+const NO_VOTE_USERS: VoteUser[] = []
 
 /**
  * Which of those are cryptographically covered?
@@ -181,15 +184,10 @@ export function useVotes(statementId: string): UseVotesResult {
       : null),
     [canRead, connector, statementId],
   )
-  const [records, setRecords] = useState<RelationRecord[]>(recordsObservable?.current ?? [])
-  // Neu rendern auch, wenn nur `loaded` kippt (`markLoaded` meldet denselben Wert).
-  const [, setTick] = useState(0)
-  useEffect(() => {
-    if (!recordsObservable) return
-    setRecords(recordsObservable.current)
-    setTick((n) => n + 1)
-    return recordsObservable.subscribe((next) => startTransition(() => { setRecords(next); setTick((n) => n + 1) }))
-  }, [recordsObservable])
+  // Wert und `loaded` aus demselben Observable (Spec 02, Observable): Beim
+  // Wechsel der Aussage oder des Connectors zeigt schon der erste Commit die
+  // neue Quelle; ohne Faehigkeit sofort leer und nicht ladend.
+  const { data: records, isLoading: recordsLoading } = useObservableSnapshot(recordsObservable, NO_RECORDS)
 
   const [currentUserId, setCurrentUserId] = useState<string | undefined>(undefined)
   useEffect(() => {
@@ -322,7 +320,7 @@ export function useVotes(statementId: string): UseVotesResult {
 
   // Aus `loaded` des Observables (Spec 02, Observable, Regel 4); ohne
   // RelationRecordCapable gibt es nichts zu laden.
-  return { data: summary, vote, isLoading: recordsObservable?.loaded === false, canVote }
+  return { data: summary, vote, isLoading: recordsLoading, canVote }
 }
 
 /** Voter entry for the transparent voter list — votes are transparent by design. */
@@ -359,15 +357,10 @@ export function useVoteUsers(statementId: string, enabled = true): UseVoteUsersR
       : null),
     [enabled, canRead, connector, statementId],
   )
-  const [records, setRecords] = useState<RelationRecord[]>(recordsObservable?.current ?? [])
-  // Neu rendern auch, wenn nur `loaded` kippt (`markLoaded` meldet denselben Wert).
-  const [, setTick] = useState(0)
-  useEffect(() => {
-    if (!recordsObservable) return
-    setRecords(recordsObservable.current)
-    setTick((n) => n + 1)
-    return recordsObservable.subscribe((next) => startTransition(() => { setRecords(next); setTick((n) => n + 1) }))
-  }, [recordsObservable])
+  // Wert und `loaded` aus demselben Observable (Spec 02, Observable): Beim
+  // Wechsel der Aussage oder des Connectors zeigt schon der erste Commit die
+  // neue Quelle; ohne Faehigkeit sofort leer und nicht ladend.
+  const { data: records, isLoading: recordsLoading } = useObservableSnapshot(recordsObservable, NO_RECORDS)
 
   const verifiedRecords = useVerifiedRelationRecords(records)
   const { counted } = useVotesForWording(statementId, verifiedRecords)
@@ -379,16 +372,19 @@ export function useVoteUsers(statementId: string, enabled = true): UseVoteUsersR
     [counted, population],
   )
 
-  const [users, setUsers] = useState<VoteUser[]>([])
-  const [isLoading, setIsLoading] = useState(enabled)
+  // Die Namen gehoeren zu ihrer Quelle (dem Stimmen-Observable): Eine andere
+  // Quelle zeigt nie die Namen der alten; ohne Quelle (abgeschaltet, keine
+  // Faehigkeit) ist das Ergebnis sofort leer und nicht ladend. Fuer dieselbe
+  // Quelle bleiben die bisherigen Namen stehen, bis die neuen aufgeloest sind.
+  const [aufgeloest, setAufgeloest] = useState<{ quelle: unknown; votes: readonly VoteRecord[]; users: VoteUser[] } | null>(null)
+  // Ohne zaehlende Stimmen gibt es keine Namen aufzuloesen.
+  const namenStehenAus = votes.length > 0 && (aufgeloest?.quelle !== recordsObservable || aufgeloest.votes !== votes)
+  const users = recordsObservable !== null && votes.length > 0 && aufgeloest?.quelle === recordsObservable ? aufgeloest.users : NO_VOTE_USERS
+  const isLoading = recordsObservable !== null && (recordsLoading || namenStehenAus)
 
   useEffect(() => {
-    if (!recordsObservable) {
-      setIsLoading(false)
-      return
-    }
+    if (!recordsObservable) return
     let cancelled = false
-    setIsLoading(true)
     ;(async () => {
       try {
         const resolved = await Promise.all(
@@ -402,17 +398,14 @@ export function useVoteUsers(statementId: string, enabled = true): UseVoteUsersR
             }
           }),
         )
-        if (!cancelled) setUsers(resolved)
+        if (!cancelled) setAufgeloest({ quelle: recordsObservable, votes, users: resolved })
       } catch {
-        if (!cancelled) setUsers([])
-      } finally {
-        if (!cancelled) setIsLoading(false)
+        if (!cancelled) setAufgeloest({ quelle: recordsObservable, votes, users: NO_VOTE_USERS })
       }
     })()
     return () => { cancelled = true }
   }, [connector, recordsObservable, votes])
 
-  // Erst geladen, wenn auch die Stimmen gelesen sind — nicht schon, wenn die
-  // Namen zu einer noch leeren Liste aufgeloest sind.
-  return { data: users, isLoading: isLoading || recordsObservable?.loaded === false }
+  // Erst geladen, wenn die Stimmen gelesen UND ihre Namen aufgeloest sind.
+  return { data: users, isLoading }
 }
