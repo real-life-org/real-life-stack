@@ -4,9 +4,10 @@ import { JsonConnector } from "../src/json-connector"
 import { FakeHttp, json, settle } from "./fake-http"
 
 /**
- * The shared time and order rule of data-interface (#666, issue #667):
- * newest createdAt first, instants compared without loss, ties by id in
- * code-point order, and only RFC 3339 date-times without second 60.
+ * The shared time and order rule of data-interface (#666, issue #667) where
+ * it goes beyond the shared contract case (which covers related items):
+ * getItems and observe with limit, ties across sources, and the ingress,
+ * which rejects a document whose createdAt is not an instant.
  */
 
 const URL_A = "/data/a.json"
@@ -55,40 +56,6 @@ describe("ties by id in code-point order (issue #667)", () => {
     expect(ids(await c.getItems({ limit: 1 }))).toEqual(["a"])
   })
 
-  it("relation queries in both directions and both together: limit 1 gives a", async () => {
-    const c = await load({
-      a: [
-        item("root", "2026-01-01T00:00:00Z", [{ predicate: "p", target: "item:z" }, { predicate: "p", target: "item:a" }]),
-        item("z", SAME, [{ predicate: "p", target: "item:root" }]),
-        item("a", SAME, [{ predicate: "p", target: "item:root" }]),
-      ],
-    })
-    for (const direction of ["from", "to", "both"] as const) {
-      expect(ids(await c.getRelatedItems("root", "p", { direction, limit: 1 })), direction).toEqual(["a"])
-      expect(ids(c.observeRelatedItems("root", "p", { direction, limit: 1 }).current), direction).toEqual(["a"])
-      expect(ids(await c.getRelatedItems("root", "p", { direction, limit: 1, offset: 1 })), direction).toEqual(["z"])
-    }
-  })
-})
-
-describe("the order case of the shared contract suite, without its second-60 item", () => {
-  // The suite's case also plants an item with second 60; this connector
-  // rejects such a document at its ingress (see the test below).
-  it("relation query in both directions: equal instants by id, zone spellings, fractions, window", async () => {
-    const toRoot = [{ predicate: "p", target: "item:root" }]
-    const c = await load({
-      a: [
-        item("root", "2026-01-01T00:00:00Z", [{ predicate: "p", target: "item:a" }]),
-        item("z", "2026-01-02T02:00:00+02:00", toRoot),
-        item("a", "2026-01-02T00:00:00.000Z"),
-        item("nano", "2026-01-02T00:00:00.000000001Z", toRoot),
-        item("old", "2026-01-01T00:00:00Z", toRoot),
-        item("older", "2015-06-30T12:00:00Z", toRoot),
-      ],
-    })
-    expect(ids(await c.getRelatedItems("root", "p", { direction: "both" }))).toEqual(["nano", "a", "z", "old", "older"])
-    expect(ids(await c.getRelatedItems("root", "p", { direction: "both", limit: 2, offset: 1 }))).toEqual(["a", "z"])
-  })
 })
 
 describe("instants (issue #667)", () => {
