@@ -2,7 +2,7 @@
 // Zentrale Typdefinitionen für das DataInterface (Connector-Schnittstelle)
 
 import { BaseConnector } from "./base-connector.js"
-export { BaseConnector, createObservable, shallowEqual, matchesFilter, findRelatedItems, applyPagination, compareNewestFirst, sortNewestFirst, type ReactiveObservable } from "./base-connector.js"
+export { BaseConnector, createObservable, shallowEqual, matchesFilter, findRelatedItems, applyPagination, compareNewestFirst, sortNewestFirst, compareInstants, instantOf, type Instant, type ReactiveObservable } from "./base-connector.js"
 export {
   canonicalizeRelationEndpoints,
   createDefaultRelationStore,

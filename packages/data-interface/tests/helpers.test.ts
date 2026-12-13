@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest"
-import { createObservable, shallowEqual, matchesFilter, findRelatedItems, compareNewestFirst, sortNewestFirst, BaseConnector } from "../src/base-connector.js"
+import { createObservable, shallowEqual, matchesFilter, findRelatedItems, compareNewestFirst, sortNewestFirst, instantOf, compareInstants, BaseConnector } from "../src/base-connector.js"
 import type { Item, ItemFilter } from "../src/index.js"
 import { moduleHintsFor } from "../src/index.js"
 
@@ -466,6 +466,31 @@ describe("findRelatedItems", () => {
 
       expect(ids(findRelatedItems("p", [p, plain, later], "commentOn", { direction: "to" }))).toEqual(["later", "plain"])
     })
+
+    it("keeps the whole fraction of a second, also across a zone offset (Astra, #666)", () => {
+      const relations = [{ predicate: "commentOn", target: "item:p" }]
+      const p = createItem({ id: "p", createdAt: at(1) })
+      // z is 1 ns newer than a; its id sorts last, so only the time can put it first.
+      const a = createItem({ id: "a", createdAt: "2026-01-02T00:00:00.000000001Z", relations })
+      const z = createItem({ id: "z", createdAt: "2026-01-02T02:00:00.000000002+02:00", relations })
+
+      expect(ids(findRelatedItems("p", [p, a, z], "commentOn", { direction: "to", limit: 1 }))).toEqual(["z"])
+      expect(ids(findRelatedItems("p", [p, z, a], "commentOn", { direction: "to" }))).toEqual(["z", "a"])
+    })
+  })
+})
+
+describe("instantOf / compareInstants", () => {
+  it("reads an RFC 3339 date-time without loss: zone offsets, the whole fraction, trailing zeros", () => {
+    expect(compareInstants(instantOf("2026-01-02T00:00:00.000000001Z")!, instantOf("2026-01-02T00:00:00.000000002Z")!)).toBeLessThan(0)
+    expect(compareInstants(instantOf("2026-01-02T02:00:00+02:00")!, instantOf("2026-01-02T00:00:00.000Z")!)).toBe(0)
+    expect(compareInstants(instantOf("2026-01-02T00:00:00.5Z")!, instantOf("2026-01-02T00:00:00.500000z")!)).toBe(0)
+  })
+
+  it("is null for anything that is not an RFC 3339 date-time", () => {
+    for (const value of ["", "2026-01-02", "2026-02-30T00:00:00Z", "2026-01-02T24:00:00Z", "2026-01-02T00:00:00", "nonsense", 42]) {
+      expect(instantOf(value)).toBeNull()
+    }
   })
 })
 

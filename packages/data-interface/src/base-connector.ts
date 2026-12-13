@@ -23,6 +23,8 @@ import type {
   IncomingEvent,
 } from "./index.js"
 import { itemTypes, normalizeItemType } from "./type-manifest.js"
+import { compareInstants, instantOf } from "./instant.js"
+export { compareInstants, instantOf, type Instant } from "./instant.js"
 
 // --- Shared Helpers for Connector implementations ---
 
@@ -170,15 +172,27 @@ export function matchesFilter(item: Item, filter: ItemFilter): boolean {
 
 /**
  * The one order for item lists that are paginated (reaktivitaet.md §8,
- * "Filter → Sort → Slice"): newest `createdAt` first. Instants are compared,
- * not spellings, so "…00Z" and "…00.000Z" are the same moment. A timestamp
- * that does not parse counts as oldest. Equal instants break by `id`
- * (code-point order, ascending), so the result never depends on storage order.
+ * "Filter → Sort → Slice"): newest `createdAt` first. Instants are compared
+ * without loss (`instantOf`): zone offsets fold into UTC, every digit of the
+ * fraction counts, so "…00Z" and "…00.000Z" are the same moment and two
+ * items one nanosecond apart are not. A `createdAt` that is not an RFC 3339
+ * date-time counts as oldest. Equal instants break by `id` in code-point
+ * order, ascending, so the result never depends on storage order.
  */
 export function compareNewestFirst(a: Item, b: Item): number {
-  const byTime = instantOf(b.createdAt) - instantOf(a.createdAt)
-  if (byTime !== 0 && !Number.isNaN(byTime)) return byTime
+  const byTime = compareCreatedAt(b.createdAt, a.createdAt)
+  if (byTime !== 0) return byTime
   return compareCodePoints(a.id, b.id)
+}
+
+/** Earlier → negative; an unreadable value is earlier than every readable one. */
+function compareCreatedAt(a: string, b: string): number {
+  const left = instantOf(a)
+  const right = instantOf(b)
+  if (left && right) return compareInstants(left, right)
+  if (left) return 1
+  if (right) return -1
+  return 0
 }
 
 /** Code-point order (`<` on strings compares UTF-16 code units instead). */
@@ -192,11 +206,6 @@ function compareCodePoints(a: string, b: string): number {
     const diff = l.value.codePointAt(0)! - r.value.codePointAt(0)!
     if (diff !== 0) return diff
   }
-}
-
-function instantOf(createdAt: string): number {
-  const ms = Date.parse(createdAt)
-  return Number.isNaN(ms) ? Number.NEGATIVE_INFINITY : ms
 }
 
 /** Copy of `items` in the order of `compareNewestFirst`. */

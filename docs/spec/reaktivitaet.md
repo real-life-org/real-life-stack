@@ -419,7 +419,7 @@ return sorted.slice(filter.offset ?? 0, (filter.offset ?? 0) + (filter.limit ?? 
 
 Die Reihenfolge gilt genauso für `getRelatedItems()` und `observeRelatedItems()`, in jeder `direction`. Bei `"both"` werden Vorwärts- und Rückverweise erst zu einer Menge vereinigt (ein Item, das in beiden Richtungen verbunden ist, kommt einmal vor), dann sortiert, dann geschnitten.
 
-Die Reihenfolge steht an einer Stelle: `compareNewestFirst` aus `@real-life/data-interface` (`sortNewestFirst` für eine sortierte Kopie). Sie vergleicht Zeitpunkte, nicht Schreibweisen (`…00Z` und `…00.000Z` sind derselbe Zeitpunkt); ein `createdAt`, das sich nicht lesen lässt, gilt als ältestes. Bei gleichem Zeitpunkt entscheidet die `id` aufsteigend in Codepunkt-Ordnung, damit das Ergebnis nicht von der Speicherreihenfolge abhängt.
+Die Reihenfolge steht an einer Stelle: `compareNewestFirst` aus `@real-life/data-interface` (`sortNewestFirst` für eine sortierte Kopie). Sie vergleicht Zeitpunkte, nicht Schreibweisen, und zwar verlustfrei (`instantOf`, `compareInstants`): Ein Zeitzonen-Offset wird nach UTC verrechnet, und jede Stelle des Sekundenbruchs zählt. `…00Z` und `…00.000Z` sind derselbe Zeitpunkt, zwei Items eine Nanosekunde auseinander sind es nicht. Ein `createdAt`, das kein RFC-3339-`date-time` ist, gilt als ältestes. Bei gleichem Zeitpunkt entscheidet die `id` aufsteigend in Codepunkt-Ordnung, damit das Ergebnis nicht von der Speicherreihenfolge abhängt.
 
 ### Skalierungsgrenzen im CRDT-Fall
 
