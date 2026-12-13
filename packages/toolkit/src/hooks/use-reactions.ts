@@ -53,17 +53,32 @@ const isOwnReactionToClean = (item: Item) => isReaction(item) || hasItemType(ite
 
 /**
  * What went wrong in the last attempt to react (`useReactions().error`).
- * The pills already show what is really stored; this says what did not happen.
+ * The pills already show what is really stored; this says what did not
+ * happen — and, if the attempt ended part-way, what already did.
  */
 export interface ReactionFailure {
   /** The emoji the attempt was for. */
   emoji: string
-  /** Reading the current reactions (or the user) failed; nothing was changed. */
+  /**
+   * Reading failed before anything was changed (the current reactions or the
+   * user). A read that fails AFTER a delete is not reported here but as
+   * `stoppedBy: "read"`, with `deleted` saying what is already gone.
+   */
   readFailed: boolean
-  /** Own reaction items that could not be deleted (ids). The others were deleted. */
+  /** Own reaction items this attempt deleted before it ended (ids). Empty: nothing was deleted. */
+  deleted: string[]
+  /** Own reaction items that could not be deleted (ids). */
   failedDeletes: string[]
-  /** Writing the new reaction failed (or was skipped because a delete failed). */
+  /** Own reaction items the attempt meant to delete but did not reach, because it stopped first (ids). */
+  skippedDeletes: string[]
+  /** Writing the new reaction failed, or was skipped because the attempt stopped or a delete failed. */
   writeFailed: boolean
+  /**
+   * Why the attempt stopped part-way, after something was already changed:
+   * another user signed in before the next write (`"identity"`), or a read
+   * failed (`"read"`). `null` when it did not stop part-way.
+   */
+  stoppedBy: "identity" | "read" | null
   /** The underlying errors, in the order they happened. */
   causes: unknown[]
 }
@@ -225,14 +240,55 @@ export function useReactions(itemId: string): UseReactionsResult {
     let userId = currentUserId
     const nochDerselbe = async () => !isAuthenticatable(connector) || (await connector.getCurrentUser())?.id === userId
 
-    // Which step a thrown error belongs to: reading, or writing the new reaction.
-    let stage: "read" | "write" = "read"
+    // Was dieser Klick schon getan hat — damit ein Fehler nach einem Teilschritt
+    // sagen kann, was geschah und was ausfiel.
+    const deleted: string[] = []
+    let remaining: string[] = []
+    const melde = (fehler: Partial<ReactionFailure>) => {
+      if (latestRef.current !== requestId) return
+      setFailure(fuer, {
+        emoji, readFailed: false, deleted: [...deleted], failedDeletes: [], skippedDeletes: [], writeFailed: false,
+        stoppedBy: null, causes: [], ...fehler,
+      })
+    }
+    // Hoert der Klick vor dem naechsten Schreiben auf, nachdem schon etwas
+    // geloescht wurde, steht im Fehler, was noch ausstand.
+    const angehalten = (grund: "identity" | "read", cause?: unknown) => {
+      if (deleted.length === 0 && grund === "identity") return
+      if (deleted.length === 0) {
+        melde({ readFailed: true, causes: cause === undefined ? [] : [cause] })
+        return
+      }
+      melde({ skippedDeletes: remaining, writeFailed: !isSameEmoji, stoppedBy: grund, causes: cause === undefined ? [] : [cause] })
+    }
+    // Die Pruefung vor einem Schreibaufruf; wirft sie, ist das ein Lesefehler.
+    const darfSchreiben = async (): Promise<boolean> => {
+      try {
+        if (await nochDerselbe()) return true
+        angehalten("identity")
+      } catch (cause) {
+        angehalten("read", cause)
+      }
+      return false
+    }
+
     try {
-      const existingReactions = await writableConnector.getRelatedItems(itemId, "reactsTo", { direction: "to" })
+      let existingReactions: Item[]
+      try {
+        existingReactions = await writableConnector.getRelatedItems(itemId, "reactsTo", { direction: "to" })
+      } catch (cause) {
+        melde({ readFailed: true, causes: [cause] })
+        return
+      }
       if (latestRef.current !== requestId) return
 
       if (userId === undefined && isAuthenticatable(connector)) {
-        userId = (await connector.getCurrentUser())?.id
+        try {
+          userId = (await connector.getCurrentUser())?.id
+        } catch (cause) {
+          melde({ readFailed: true, causes: [cause] })
+          return
+        }
         if (userId === undefined) return
       }
       // One reaction per user: all own items go, not just one — a leftover
@@ -244,40 +300,42 @@ export function useReactions(itemId: string): UseReactionsResult {
       // reaction is written on top of a leftover.
       const failedDeletes: string[] = []
       const causes: unknown[] = []
+      remaining = existingMine.map((mine) => mine.id)
       for (const mine of existingMine) {
-        if (!(await nochDerselbe())) return
-        await writableConnector.deleteItem(mine.id).catch((cause: unknown) => { failedDeletes.push(mine.id); causes.push(cause) })
+        if (!(await darfSchreiben())) return
+        remaining = remaining.filter((id) => id !== mine.id)
+        await writableConnector.deleteItem(mine.id).then(
+          () => { deleted.push(mine.id) },
+          (cause: unknown) => { failedDeletes.push(mine.id); causes.push(cause) },
+        )
         if (latestRef.current !== requestId) return
       }
       if (failedDeletes.length > 0) {
-        if (latestRef.current === requestId) {
-          setFailure(fuer, { emoji, readFailed: false, failedDeletes, writeFailed: !isSameEmoji, causes })
-        }
+        melde({ failedDeletes, writeFailed: !isSameEmoji, causes })
         return
       }
 
       if (!isSameEmoji) {
-        if (!(await nochDerselbe())) return
-        stage = "write"
-        const data = { emoji }
-        const written = await writableConnector.createItem({
-          type: "reaction",
-          createdBy: userId ?? "anonymous",
-          "@context": deriveContext("reaction", data),
-          data,
-          relations: [{ predicate: "reactsTo", target: `item:${itemId}` }],
-        })
+        if (!(await darfSchreiben())) return
+        let written: Item
+        try {
+          written = await writableConnector.createItem({
+            type: "reaction",
+            createdBy: userId ?? "anonymous",
+            "@context": deriveContext("reaction", { emoji }),
+            data: { emoji },
+            relations: [{ predicate: "reactsTo", target: `item:${itemId}` }],
+          })
+        } catch (cause) {
+          melde({ writeFailed: true, causes: [cause] })
+          return
+        }
         if (latestRef.current === requestId) {
           setPending((current) => (current && current.emoji === emoji ? { ...current, writtenId: written.id } : current ?? null))
         }
       }
       gelungen = true
       if (latestRef.current === requestId) setFailure(fuer, null)
-    } catch (cause) {
-      // The overlay drops (finally), so the pills show the stored state; `error` says what failed.
-      if (latestRef.current === requestId) {
-        setFailure(fuer, { emoji, readFailed: stage === "read", failedDeletes: [], writeFailed: stage === "write", causes: [cause] })
-      }
     } finally {
       if (!gelungen && latestRef.current === requestId) setPending(null)
     }
