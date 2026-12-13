@@ -122,6 +122,8 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
   #byId = new Map<string, Item>()
   #users = new Map<string, User>()
   readonly #live = new Set<LiveQuery>()
+  /** Active observables by query, so the same query gets the same reference (reaktivitaet.md). */
+  readonly #shared = new Map<string, Observable<unknown>>()
   /** createdAt of every shown item as an instant, for the order of lists. */
   readonly #instants = new WeakMap<Item, number>()
   #flushScheduled = false
@@ -179,6 +181,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     this.#stopWatchingVisibility = null
     for (const query of this.#live) query.release()
     this.#live.clear()
+    this.#shared.clear()
   }
 
   /**
@@ -208,11 +211,11 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
   observe(filter: ItemFilter): Observable<Item[]> {
     const own = copyFilter(filter)
     const relevant = this.#relevant(own)
-    return this.#query(() => this.#select(own), () => relevant.every((s) => s.firstSettled))
+    return this.#query(`items:${JSON.stringify(own)}`, () => this.#select(own), () => relevant.every((s) => s.firstSettled))
   }
 
   observeItem(id: string): Observable<Item | null> {
-    return this.#query(() => this.#byId.get(id) ?? null, () => this.#allSettled())
+    return this.#query(`item:${JSON.stringify(id)}`, () => this.#byId.get(id) ?? null, () => this.#allSettled())
   }
 
   // --- Relations ---
@@ -224,7 +227,8 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
 
   observeRelatedItems(itemId: string, predicate?: string, options?: RelatedItemsOptions): Observable<Item[]> {
     const own = options ? { ...options } : undefined
-    return this.#query(() => findRelatedItems(itemId, this.#items, predicate, own), () => this.#allSettled())
+    const key = `related:${JSON.stringify([itemId, predicate ?? null, own ?? null])}`
+    return this.#query(key, () => findRelatedItems(itemId, this.#items, predicate, own), () => this.#allSettled())
   }
 
   // --- Users ---
@@ -238,7 +242,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
 
   /** One status per source, in the order of the configuration. Always loaded. */
   observeSourceStatus(): Observable<SourceStatus[]> {
-    return this.#query(() => this.#sources.map((s) => s.status), () => true)
+    return this.#query("status", () => this.#sources.map((s) => s.status), () => true)
   }
 
   // --- Loading ---
@@ -575,7 +579,9 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
    * subscribed again; a value and the `loaded` flag change in one step, so
    * a subscriber is told once. After dispose the state stays as it is.
    */
-  #query<T>(compute: () => T, isLoaded: () => boolean): Observable<T> {
+  #query<T>(key: string, compute: () => T, isLoaded: () => boolean): Observable<T> {
+    const active = this.#shared.get(key)
+    if (active) return active as Observable<T>
     const connector = this
     const subscriptions = new Set<{ callback: (value: T) => void }>()
     let value = compute()
@@ -613,7 +619,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
         subscriptions.clear()
       },
     }
-    return {
+    const observable: Observable<T> = {
       get current() {
         catchUp()
         return value
@@ -628,14 +634,18 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
         subscriptions.add(subscription)
         if (subscriptions.size === 1) {
           connector.#live.add(query)
+          if (!connector.#shared.has(key)) connector.#shared.set(key, observable as Observable<unknown>)
           if (seen !== connector.#version) connector.#changed()
         }
         return () => {
           if (!subscriptions.delete(subscription)) return
-          if (subscriptions.size === 0) connector.#live.delete(query)
+          if (subscriptions.size > 0) return
+          connector.#live.delete(query)
+          if (connector.#shared.get(key) === observable) connector.#shared.delete(key)
         }
       },
     }
+    return observable
   }
 }
 

@@ -78,4 +78,24 @@ describe("observers that unsubscribe are released (changing map boxes)", () => {
     await settle()
     expect(seen).toEqual([1])
   })
+
+  it("an active query is shared: the same filter gives the same observable while someone subscribes (review #664)", async () => {
+    const http = new FakeHttp()
+    connector = new JsonConnector({ sources: [{ id: "a", url: URL_A }], fetch: http.fetch })
+    await connector.init()
+    const c = connector
+    const pairs: [() => unknown, string][] = [
+      [() => c.observe({ createdBy: PROBE, limit: 3 }), "observe"],
+      [() => c.observeItem("one"), "observeItem"],
+      [() => c.observeRelatedItems("one", "advances", { direction: "to" }), "observeRelatedItems"],
+      [() => c.observeSourceStatus(), "observeSourceStatus"],
+    ]
+    for (const [make, name] of pairs) {
+      const first = make() as { subscribe(cb: () => void): () => void }
+      const stop = first.subscribe(() => {})
+      expect(make(), name).toBe(first)
+      stop()
+      expect(make(), `${name} after release`).not.toBe(first)
+    }
+  })
 })
