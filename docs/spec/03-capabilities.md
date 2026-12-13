@@ -15,6 +15,8 @@ Ein Connector implementiert:
 3. keine Stub-Methoden, nur damit ein UI-Feature zufrieden ist.
 
 UI und Hooks dürfen optionale Fähigkeiten nur nach einem Type-Guard nutzen.
+Das gilt auch für Zustände aus der URL (`?compose=`, `?edit`, `?dialog=`):
+Ohne die nötige Fähigkeit öffnet der Rahmen die Fläche nicht.
 
 ```ts
 if (isWritable(connector)) {

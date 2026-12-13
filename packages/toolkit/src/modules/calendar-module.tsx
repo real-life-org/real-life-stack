@@ -1,7 +1,9 @@
 "use client"
 
 import { useCallback, useMemo } from "react"
+import { isWritable } from "@real-life/data-interface"
 
+import { useConnector } from "../hooks/connector-context"
 import { useItemFocus } from "../hooks/use-item-focus"
 import { CalendarView } from "../components/calendar/calendar-view"
 import { useCreate } from "../components/host/create-host"
@@ -32,6 +34,9 @@ export function CalendarModule({ items = [] }: ModuleViewProps) {
   const initialVisibleDate = typeof entry.options?.initialVisibleDate === "string" ? entry.options.initialVisibleDate : undefined
   const { itemId: focusedId, focusItem } = useItemFocus()
   const { startCreate, patchCreate, isComposing } = useCreate()
+  // Ein freier Tag fuehrt nur ins Erstellen, wenn der Connector schreiben
+  // kann — wie der Plusknopf des Hosts (Spec 03; calendar.md, Capabilities).
+  const canCreate = isWritable(useConnector())
 
   const focusedEvent = useMemo(() => (focusedId ? items.find((e) => e.id === focusedId) : undefined), [focusedId, items])
   const focusDate = useMemo(() => {
@@ -59,7 +64,7 @@ export function CalendarModule({ items = [] }: ModuleViewProps) {
       initialVisibleDate={initialVisibleDate}
       focusDate={focusDate}
       onItemClick={(event) => focusItem(event.id)}
-      onCreateEvent={openComposerAt}
+      onCreateEvent={canCreate ? openComposerAt : undefined}
     />
   )
 }
