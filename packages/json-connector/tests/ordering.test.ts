@@ -941,6 +941,27 @@ describe("conditional requests", () => {
     expect((await c.getItems()).map((i) => `${i._source}:${i.id}`)).toEqual(["b:b1", "b:x"])
   })
 
+  it("every request bypasses the HTTP cache and still carries the connector's own validators (review #664, round 9)", async () => {
+    const c = connect({ sources: [{ id: "a", url: URL_A }, { id: "b", url: URL_B }] })
+    await c.init()
+    http.reply(URL_A, json(doc(item("x"))))
+    http.reply(URL_B, json(doc(item("b1")), { etag: '"v1"' }))
+    await settle()
+    await answered(c, json(doc(item("b1"), item("x")), { etag: '"v2"' }), "b", URL_B)
+    // b asks with v1; meanwhile a frees x, so b's v2 shows; the 304 then asks again without validators.
+    const asking = c.refresh("b")
+    const [sent] = http.requestsTo(URL_B, true)
+    await answered(c, json(doc()), "a")
+    http.replyTo(sent, { status: 304 })
+    await settle()
+    const [again] = http.requestsTo(URL_B, true)
+    http.replyTo(again, json(doc(item("b1")), { etag: '"v1"' }))
+    await asking
+    expect(http.requests.map((r) => r.cache)).toEqual(http.requests.map(() => "no-store"))
+    expect(sent.headers.get("if-none-match")).toBe('"v1"')
+    expect(again.headers.has("if-none-match")).toBe(false)
+  })
+
   it("a 304 without a state it holds is an error", async () => {
     const c = connect()
     await c.init()

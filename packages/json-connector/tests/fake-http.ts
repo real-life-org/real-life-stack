@@ -23,6 +23,8 @@ export interface RecordedRequest {
   url: string
   headers: Headers
   signal: AbortSignal | undefined
+  /** The cache mode the request asked for. */
+  cache: RequestCache | undefined
   answered: boolean
   /** The Response handed out, to see whether its body was read. */
   response?: Response
@@ -43,7 +45,7 @@ export class FakeHttp {
 
   readonly fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = String(input)
-    const request: RecordedRequest = { url, headers: new Headers(init?.headers), signal: init?.signal ?? undefined, answered: false }
+    const request: RecordedRequest = { url, headers: new Headers(init?.headers), signal: init?.signal ?? undefined, cache: init?.cache, answered: false }
     this.requests.push(request)
     const route = this.#routes.get(url)
     if (route !== undefined) {

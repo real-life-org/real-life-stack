@@ -365,7 +365,9 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     let response: Response
     try {
       this.#assertOutside()
-      response = await this.#fetch(source.url, { signal, headers })
+      // no-store: the browser's HTTP cache never answers in place of the
+      // source; the connector's own validators still go along.
+      response = await this.#fetch(source.url, { signal, headers, cache: "no-store" })
     } catch (cause) {
       return failure("network", `request failed: ${describe(cause)}`)
     }
