@@ -29,6 +29,7 @@ PACKAGES=(
   packages/data-interface
   packages/toolkit
   packages/mock-connector
+  packages/json-connector
   packages/local-connector
   packages/supabase-connector
   packages/wot-connector

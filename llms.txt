@@ -20,6 +20,7 @@ Requires `@real-life/toolkit` 0.2.0 or newer: the frame (`RoutedAppFrame`, subpa
 
 - [@real-life/data-interface](https://www.npmjs.com/package/@real-life/data-interface): The core contract: Item, Relation, Group (Space), User, ItemFilter, Observable, capability interfaces and module hints. Zero dependencies.
 - [@real-life/toolkit](https://www.npmjs.com/package/@real-life/toolkit): React UI toolkit: the app frame (AppFrame, RoutedAppFrame), the module host, seven modules (feed, list, kanban, calendar, map, graph, resonance), item preview and detail, composer, hooks. Styles from ./styles/globals.css; map engine from ./maplibre or ./leaflet; router glue from ./router.
+- [@real-life/json-connector](https://www.npmjs.com/package/@real-life/json-connector): Read-only connector for JSON documents over HTTP: items and users in the rls-items/1 format, reloaded on demand or on an interval.
 - [@real-life/local-connector](https://www.npmjs.com/package/@real-life/local-connector): Local persistence connector: offline-first, single device.
 - [@real-life/mock-connector](https://www.npmjs.com/package/@real-life/mock-connector): In-memory connector with seed data. The starting point for prototypes, stories and tests.
 - [@real-life/supabase-connector](https://www.npmjs.com/package/@real-life/supabase-connector): Connector for a central Supabase backend (auth, rows, realtime).
@@ -42,6 +43,7 @@ The spec is the single source of truth of the repository; when code and spec dis
 - [10-activity-log.md](https://github.com/real-life-org/real-life-stack/blob/master/docs/spec/10-activity-log.md) (Normativer Entwurf): CRUD-Historie pro Space: Collection-Form, ID-/Merge-Ordnung, Retention, Atomarität
 - [11-runtime-config-und-branding.md](https://github.com/real-life-org/real-life-stack/blob/master/docs/spec/11-runtime-config-und-branding.md) (Normativer Entwurf): Ein Artefakt, viele Instanzen: Endpunkte und Identität zur Laufzeit statt zur Build-Zeit
 - [12-profile.md](https://github.com/real-life-org/real-life-stack/blob/master/docs/spec/12-profile.md) (Normativer Entwurf (erste Anwendung von 09)): Profil = person-Item im persönlichen Space, Mirror je freigegebenem Gruppen-Space; Freigabe, Widerruf, Ablage
+- [13-json-connector.md](https://github.com/real-life-org/real-life-stack/blob/master/docs/spec/13-json-connector.md) (Normativer Entwurf): Austauschformat `rls-items/1` und Lese-Connector über HTTP: Geltung, Kollisionen, Fehler, `loaded`
 - [glossary.md](https://github.com/real-life-org/real-life-stack/blob/master/docs/spec/glossary.md) (Lebendes Dokument): Kurzdefinitionen der Spec-Begrifflichkeit mit Verweisen auf die normative Quelle
 - [schemas/README.md](https://github.com/real-life-org/real-life-stack/blob/master/docs/spec/schemas/README.md): Konventionen, Komposition, Versionierung
 - [schemas/vocab/](https://github.com/real-life-org/real-life-stack/blob/master/docs/spec/schemas/vocab/): Pro Vokabular: `context.jsonld` (JSON-LD) + `schema.json` (JSON-Schema) + `examples/valid/`

@@ -24,6 +24,7 @@ packages/mock-connector/ → In-Memory-Implementierung
 packages/local-connector/  → IndexedDB-Implementierung mit Cross-Tab-Sync
 packages/supabase-connector/ → Supabase-Implementierung (Auth, Rows, Realtime)
 packages/wot-connector/    → WoT-Implementierung (E2EE, DID-Identität)
+packages/json-connector/   → Lese-Connector für JSON-Dokumente über HTTP (`rls-items/1`, Spec 13)
 ```
 
 ### Datenfluss
@@ -151,6 +152,12 @@ Relation-Targets nutzen Scope-Prefixe:
 - IndexedDB-Persistenz via `idb-keyval`
 - BroadcastChannel für Cross-Tab-Sync
 - Seed-Daten über Constructor
+
+### `@real-life/json-connector`
+
+- `JsonConnector` implementiert `DataInterface`, `RelationCapable` und `UserLookup`, nichts Schreibendes
+- Liest Dokumente im Format `rls-items/1` per HTTP, je Quelle wahlweise mit `transform` und `intervalMs`
+- Status je Quelle über `observeSourceStatus()`; Vertrag in `docs/spec/13-json-connector.md`
 
 ### `@real-life/toolkit`
 

@@ -3,6 +3,7 @@
 /docs/spec/                  @real-life-org/rls-maintainers
 /docs/concepts/              @real-life-org/rls-maintainers
 /packages/data-interface/    @real-life-org/rls-maintainers
+/packages/json-connector/    @real-life-org/rls-maintainers
 /packages/local-connector/   @real-life-org/rls-maintainers
 /packages/mock-connector/    @real-life-org/rls-maintainers
 /packages/supabase-connector/ @real-life-org/rls-maintainers

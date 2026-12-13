@@ -45,6 +45,7 @@ jobs:
             local-connector-v*)   kind=package; dir=packages/local-connector ;;
             wot-connector-v*)     kind=package; dir=packages/wot-connector ;;
             supabase-connector-v*) kind=package; dir=packages/supabase-connector ;;
+            json-connector-v*)    kind=package; dir=packages/json-connector ;;
             app-v*)
               # App-Releases sind eine ERWARTETE Tag-Klasse, aber kein npm-Paket.
               echo "App-Release-Tag '$TAG' — kein npm-Publish noetig."

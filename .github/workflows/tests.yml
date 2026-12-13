@@ -117,6 +117,13 @@ jobs:
       - name: Test
         run: pnpm test
 
+      # Die Pruefungen darunter lesen die dists aller veroeffentlichten Pakete.
+      # `pnpm test` baut nur, wovon etwas abhaengt: ein Paket, das niemand im
+      # Workspace nutzt (json-connector, real-life-stack#664), hat danach kein
+      # dist. Turbo nimmt Gebautes aus dem Cache.
+      - name: Build packages
+        run: pnpm exec turbo run build --filter='./packages/*'
+
       # Jedes veroeffentlichte Paket laedt in reinem Node-ESM, nicht nur in
       # Vite: ein relativer Import ohne Endung in einem tsc-gebauten dist
       # faellt hier, bevor er auf npm liegt (mock-connector 0.2.0, 23.09.2026).

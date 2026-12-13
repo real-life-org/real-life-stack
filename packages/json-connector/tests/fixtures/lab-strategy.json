@@ -1,0 +1,57 @@
+{
+  "format": "rls-items/1",
+  "items": [
+    {
+      "id": "strategie-karte:karte-team-organisation-06",
+      "type": "strategie-karte",
+      "createdAt": "2026-09-15T00:00:00.000Z",
+      "createdBy": "reallife-lab",
+      "@context": [
+        "https://real-life-stack.org/vocab/base/v1"
+      ],
+      "data": {
+        "title": "Darstellung mit dem RLS umsetzen",
+        "ziel": "team-organisation",
+        "stufe": 7,
+        "stufeName": "Umsetzen",
+        "phase": "handeln",
+        "erledigt": false,
+        "rllv2": "traegt",
+        "alias": [
+          "k-3904373a"
+        ],
+        "initialen": [
+          {
+            "ini": "AT",
+            "can": true
+          }
+        ]
+      },
+      "relations": [
+        {
+          "predicate": "danach",
+          "target": "item:strategie-karte:karte-team-organisation-04"
+        }
+      ]
+    },
+    {
+      "id": "strategie-karte:karte-team-organisation-04",
+      "type": "strategie-karte",
+      "createdAt": "2026-09-15T00:00:00.000Z",
+      "createdBy": "reallife-lab",
+      "@context": [
+        "https://real-life-stack.org/vocab/base/v1"
+      ],
+      "data": {
+        "title": "Team-Organisation, Karte 04",
+        "ziel": "team-organisation"
+      }
+    }
+  ],
+  "users": [
+    {
+      "id": "reallife-lab",
+      "displayName": "RealLife Lab"
+    }
+  ]
+}

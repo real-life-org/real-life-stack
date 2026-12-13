@@ -11,7 +11,7 @@ import { test } from "node:test"
  * Importe aus dem Quelltext; ein `from "./x"` ohne Endung loest Vite auf,
  * Node nicht (ERR_MODULE_NOT_FOUND). Genau so lag mock-connector 0.2.0 auf
  * npm, und der Handbuch-Test der ersten App fiel damit (23.09.2026).
- * Laeuft nach `pnpm test` (turbo hat die dists gebaut).
+ * Laeuft nach dem Schritt „Build packages“ in tests.yml, der jedes Paket baut.
  */
 const root = fileURLToPath(new URL("../../", import.meta.url))
 

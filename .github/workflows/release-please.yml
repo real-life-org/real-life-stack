@@ -67,6 +67,8 @@ jobs:
       wot_connector_tag: ${{ steps.release.outputs['packages/wot-connector--tag_name'] }}
       supabase_connector_released: ${{ steps.release.outputs['packages/supabase-connector--release_created'] }}
       supabase_connector_tag: ${{ steps.release.outputs['packages/supabase-connector--tag_name'] }}
+      json_connector_released: ${{ steps.release.outputs['packages/json-connector--release_created'] }}
+      json_connector_tag: ${{ steps.release.outputs['packages/json-connector--tag_name'] }}
       # App (component "app") → Tag app-vX.Y.Z, loest build-on-tag per Dispatch aus.
       app_released: ${{ steps.release.outputs['apps/reference--release_created'] }}
       app_tag: ${{ steps.release.outputs['apps/reference--tag_name'] }}
@@ -135,6 +137,8 @@ jobs:
           WOT_TAG: ${{ needs.release-please.outputs.wot_connector_tag }}
           SUPABASE_RELEASED: ${{ needs.release-please.outputs.supabase_connector_released }}
           SUPABASE_TAG: ${{ needs.release-please.outputs.supabase_connector_tag }}
+          JSON_RELEASED: ${{ needs.release-please.outputs.json_connector_released }}
+          JSON_TAG: ${{ needs.release-please.outputs.json_connector_tag }}
         run: |
           set -euo pipefail
           started=0
@@ -166,6 +170,7 @@ jobs:
           dispatch "$LOCAL_RELEASED"          "$LOCAL_TAG"          "local-connector"
           dispatch "$WOT_RELEASED"            "$WOT_TAG"            "wot-connector"
           dispatch "$SUPABASE_RELEASED"       "$SUPABASE_TAG"       "supabase-connector"
+          dispatch "$JSON_RELEASED"           "$JSON_TAG"           "json-connector"
 
           if [ "$missing" -eq 1 ]; then
             echo "ABBRUCH: mindestens ein released-Paket ohne Tag-Output (Schema-Aenderung?)." >&2

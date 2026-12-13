@@ -1,0 +1,54 @@
+{
+  "format": "rls-items/1",
+  "items": [
+    {
+      "id": "adventure:rllv2-m0-grundlagen",
+      "type": "adventure",
+      "createdAt": "2026-11-19T00:00:00.000Z",
+      "createdBy": "reallife-lab",
+      "@context": ["https://real-life-stack.org/vocab/base/v1"],
+      "data": {
+        "title": "M0 Grundlagen",
+        "status": "active",
+        "gamePackId": "devgame-v0",
+        "game": { "developmentFields": ["doku", "kreis"] },
+        "completionPolicy": {
+          "requiredQuestPredicate": "containsQuest",
+          "requireAllRequiredQuests": true,
+          "completionConfirmationTemplate": { "claim": "adventure.completed" }
+        }
+      },
+      "relations": [
+        { "predicate": "advances", "target": "item:strategie-karte:karte-team-organisation-06" },
+        { "predicate": "advances", "target": "item:strategie-karte:karte-entwicklungs-oekosystem-01" },
+        {
+          "predicate": "containsQuest",
+          "target": "item:quest:rllv2-m0-grundlagen-strategie-json-mit-stabilen-ids-bauen",
+          "meta": { "required": true, "phase": "planen", "order": 2, "roleId": "baumeister", "capacity": 1 }
+        }
+      ]
+    },
+    {
+      "id": "adventure:rllv2-m1-erste-schritte",
+      "type": "adventure",
+      "createdAt": "2026-11-19T00:00:00.000Z",
+      "createdBy": "reallife-lab",
+      "@context": ["https://real-life-stack.org/vocab/base/v1"],
+      "data": { "title": "M1 Erste Schritte", "status": "planned" },
+      "relations": [
+        { "predicate": "advances", "target": "item:strategie-karte:karte-entwicklungs-oekosystem-01" }
+      ]
+    },
+    {
+      "id": "quest:rllv2-m0-grundlagen-strategie-json-mit-stabilen-ids-bauen",
+      "type": "quest",
+      "createdAt": "2026-11-19T00:00:00.000Z",
+      "createdBy": "reallife-lab",
+      "@context": ["https://real-life-stack.org/vocab/base/v1"],
+      "data": { "title": "strategie.json mit stabilen IDs bauen", "developmentFields": ["daten-adapter"] },
+      "relations": [
+        { "predicate": "advances", "target": "item:strategie-karte:karte-team-organisation-04" }
+      ]
+    }
+  ]
+}

@@ -25,6 +25,10 @@
       "package-name": "@real-life/supabase-connector",
       "changelog-path": "CHANGELOG.md"
     },
+    "packages/json-connector": {
+      "package-name": "@real-life/json-connector",
+      "changelog-path": "CHANGELOG.md"
+    },
     "apps/reference": {
       "release-type": "node",
       "component": "app",

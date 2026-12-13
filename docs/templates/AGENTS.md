@@ -36,6 +36,7 @@ Pick one connector:
 | Local | `@real-life/local-connector` | Offline-first, single device, persistent. |
 | Supabase | `@real-life/supabase-connector` | Central backend on Supabase (auth, rows, realtime). |
 | Web of Trust | `@real-life/wot-connector` | Decentralized, end-to-end encrypted groups, DID identity. |
+| JSON | `@real-life/json-connector` | Read-only JSON documents over HTTP; no writing, groups or sign-in. |
 
 The UI code is identical for all of them. Build against the mock connector first; switch later.
 

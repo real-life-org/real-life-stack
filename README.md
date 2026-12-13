@@ -68,7 +68,7 @@ The **DataInterface** defines the read-only core contract: reading items and obs
 
 ### Connectors
 
-Each connector implements the DataInterface and only the capabilities its data source supports. The **MockConnector** (in-memory) is used for development, the **LocalConnector** for local IndexedDB persistence with cross-tab sync, the **GraphQL connector** for classic servers, and the **WoT connector** (Yjs/CRDT + E2EE) for decentralized, encrypted collaboration.
+Each connector implements the DataInterface and only the capabilities its data source supports. The **MockConnector** (in-memory) is used for development, the **LocalConnector** for local IndexedDB persistence with cross-tab sync, the **GraphQL connector** for classic servers, the **WoT connector** (Yjs/CRDT + E2EE) for decentralized, encrypted collaboration, and the **JSON connector** for reading JSON documents over HTTP without writing.
 
 ---
 
@@ -151,6 +151,7 @@ real-life-stack/
 │   ├── local-connector/   # @real-life/local-connector - IndexedDB + cross-tab sync
 │   ├── supabase-connector/ # @real-life/supabase-connector - Supabase backend
 │   ├── wot-connector/     # @real-life/wot-connector - WoT/Yjs/E2EE
+│   ├── json-connector/    # @real-life/json-connector - read-only JSON documents over HTTP
 │   └── toolkit/           # @real-life/toolkit - UI components + hooks
 ├── apps/
 │   ├── landing/           # landing page
