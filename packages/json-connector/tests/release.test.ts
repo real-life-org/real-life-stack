@@ -98,4 +98,48 @@ describe("observers that unsubscribe are released (changing map boxes)", () => {
       expect(make(), `${name} after release`).not.toBe(first)
     }
   })
+
+  it("handles taken before the first subscription stay shared while any subscription lives (review #664, round 2)", async () => {
+    const http = new FakeHttp()
+    connector = new JsonConnector({ sources: [{ id: "a", url: URL_A }], fetch: http.fetch })
+    await connector.init()
+    const filter = { createdBy: PROBE }
+    const first = connector.observe(filter)
+    const second = connector.observe(filter)
+    const stopFirst = first.subscribe(() => {})
+    const stopSecond = second.subscribe(() => {})
+    stopFirst()
+    expect(connector.observe(filter)).toBe(second)
+    stopSecond()
+    expect(connector.observe(filter)).not.toBe(second)
+  })
+
+  it("the same query in another field order is the same query (review #664, round 2)", async () => {
+    const http = new FakeHttp()
+    connector = new JsonConnector({ sources: [{ id: "a", url: URL_A }], fetch: http.fetch })
+    await connector.init()
+    const one = connector.observe({ limit: 1, createdBy: PROBE, hasTag: ["a", "b"] })
+    const stop = one.subscribe(() => {})
+    expect(connector.observe({ hasTag: ["b", "a"], createdBy: PROBE, limit: 1 })).toBe(one)
+    stop()
+  })
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5, 0])("limit %s: observe and getItems agree, as with applyPagination of data-interface (review #664, round 2)", async (limit) => {
+    const http = new FakeHttp()
+    connector = new JsonConnector({ sources: [{ id: "a", url: URL_A }], fetch: http.fetch })
+    await connector.init()
+    http.reply(URL_A, json(doc(["one", "two", "three"])))
+    await settle()
+    // A finite query with the same key shape is active first: it must not answer for this one.
+    const other = connector.observe({ createdBy: PROBE, limit: 2 })
+    const stop = other.subscribe(() => {})
+    const observed = connector.observe({ createdBy: PROBE, limit }).current.map((i) => i.id)
+    const fetched = (await connector.getItems({ createdBy: PROBE, limit })).map((i) => i.id)
+    expect(observed).toEqual(fetched)
+    const active = connector.observe({ createdBy: PROBE, limit: Number.NaN })
+    const stopNaN = active.subscribe(() => {})
+    expect(connector.observe({ createdBy: PROBE, limit: Number.POSITIVE_INFINITY })).not.toBe(active)
+    stopNaN()
+    stop()
+  })
 })

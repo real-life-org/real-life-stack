@@ -120,7 +120,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
   #users = new Map<string, User>()
   readonly #live = new Set<LiveQuery>()
   /** Active observables by query, so the same query gets the same reference (reaktivitaet.md). */
-  readonly #shared = new Map<string, Observable<unknown>>()
+  readonly #shared = new Map<string, Set<Observable<unknown>>>()
   /** createdAt of every shown item as an instant, for the order of lists. */
   readonly #instants = new WeakMap<Item, number>()
   #flushScheduled = false
@@ -209,7 +209,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
 
   observe(filter: ItemFilter): Observable<Item[]> {
     const own = copyFilter(filter)
-    return this.#query(`items:${JSON.stringify(own)}`, () => this.#select(own), () => this.#pictured)
+    return this.#query(`items:${filterKey(own)}`, () => this.#select(own), () => this.#pictured)
   }
 
   observeItem(id: string): Observable<Item | null> {
@@ -225,7 +225,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
 
   observeRelatedItems(itemId: string, predicate?: string, options?: RelatedItemsOptions): Observable<Item[]> {
     const own = options ? { ...options } : undefined
-    const key = `related:${JSON.stringify([itemId, predicate ?? null, own ?? null])}`
+    const key = `related:${canonicalJson([itemId, predicate ?? null, own ?? null])}`
     return this.#query(key, () => findRelatedItems(itemId, this.#items, predicate, own), () => this.#pictured)
   }
 
@@ -597,7 +597,8 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
    * a subscriber is told once. After dispose the state stays as it is.
    */
   #query<T>(key: string, compute: () => T, isLoaded: () => boolean): Observable<T> {
-    const active = this.#shared.get(key)
+    // Any handle of this query that someone subscribes to answers for it.
+    const [active] = this.#shared.get(key) ?? []
     if (active) return active as Observable<T>
     const connector = this
     const subscriptions = new Set<{ callback: (value: T) => void }>()
@@ -651,14 +652,18 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
         subscriptions.add(subscription)
         if (subscriptions.size === 1) {
           connector.#live.add(query)
-          if (!connector.#shared.has(key)) connector.#shared.set(key, observable as Observable<unknown>)
+          const handles = connector.#shared.get(key) ?? new Set()
+          handles.add(observable as Observable<unknown>)
+          connector.#shared.set(key, handles)
           if (seen !== connector.#version) connector.#changed()
         }
         return () => {
           if (!subscriptions.delete(subscription)) return
           if (subscriptions.size > 0) return
           connector.#live.delete(query)
-          if (connector.#shared.get(key) === observable) connector.#shared.delete(key)
+          const handles = connector.#shared.get(key)
+          handles?.delete(observable as Observable<unknown>)
+          if (handles?.size === 0) connector.#shared.delete(key)
         }
       },
     }
@@ -793,8 +798,22 @@ function describe(cause: unknown): string {
 
 // --- Values ---
 
-/** JSON with sorted keys: equal content, equal string. */
+/**
+ * The key of a filter: the same query in any field order, set-like lists
+ * in any order, gives the same key; numbers that are not finite keep their
+ * own key, because pagination treats them differently.
+ */
+function filterKey(filter: ItemFilter): string {
+  const sets = new Set(["type", "hasField", "hasTag", "hasSchema"])
+  const entries = Object.entries(filter)
+    .filter(([, value]) => value !== undefined)
+    .map(([key, value]) => [key, sets.has(key) && Array.isArray(value) ? [...value].sort() : value])
+  return canonicalJson(Object.fromEntries(entries))
+}
+
+/** JSON with sorted keys: equal content, equal string. Non-finite numbers keep their own spelling. */
 function canonicalJson(value: unknown): string {
+  if (typeof value === "number" && !Number.isFinite(value)) return `"#${value}"`
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`
   if (typeof value === "object" && value !== null) {
     const keys = Object.keys(value).sort()
