@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react"
-import type { User } from "@real-life/data-interface"
+import { useMemo } from "react"
+import type { AuthState, User } from "@real-life/data-interface"
 import { isAuthenticatable } from "@real-life/data-interface"
 import { useConnector } from "./connector-context"
+import { useObservableSnapshot } from "./use-observable-snapshot"
 
 /**
  * Anmeldung ist eine Fähigkeit, kein Muss (`Authenticatable`). Ein Connector,
@@ -37,16 +38,16 @@ export function useOptionalCurrentUser(): { data: User | null; isLoading: boolea
     () => (isAuthenticatable(connector) ? connector.observeCurrentUser() : null),
     [connector],
   )
-  const [data, setData] = useState<User | null>(observable?.current ?? null)
-  useEffect(() => {
-    if (!observable) {
-      setData(null)
-      return
-    }
-    setData(observable.current)
-    return observable.subscribe(setData)
-  }, [observable])
-  return { data, isLoading: !!observable && data === null }
+  const authObservable = useMemo(
+    () => (isAuthenticatable(connector) ? connector.getAuthState() : null),
+    [connector],
+  )
+  const { data } = useObservableSnapshot(observable, null)
+  const { data: authState } = useObservableSnapshot<AuthState | null>(authObservable, null)
+  // „Laedt" heisst: die Anmeldung steht noch aus (`getAuthState()` →
+  // `loading`). Ein `null` nach dem Abmelden ist ein gueltiger, geladener
+  // Stand; ohne Auth-Faehigkeit gibt es nichts zu laden.
+  return { data, isLoading: authState?.status === "loading" }
 }
 
 /**
@@ -61,16 +62,10 @@ export function useOptionalCurrentUser(): { data: User | null; isLoading: boolea
 export function useCurrentUser() {
   const connector = useAuthConnector()
   const observable = useMemo(() => connector.observeCurrentUser(), [connector])
-  const [data, setData] = useState<User | null>(observable.current)
-  const [isLoading, setIsLoading] = useState(observable.current === null)
-
-  useEffect(() => {
-    setData(observable.current)
-    return observable.subscribe((user) => {
-      setData(user)
-      setIsLoading(false)
-    })
-  }, [observable])
-
-  return { data, isLoading }
+  const authObservable = useMemo(() => connector.getAuthState(), [connector])
+  const { data } = useObservableSnapshot<User | null>(observable, null)
+  const { data: authState } = useObservableSnapshot<AuthState>(authObservable, { status: "loading" })
+  // „Laedt" nur, solange die Anmeldung aussteht (`loading`); abgemeldet ist
+  // `null` ein geladener Stand, auch beim Start.
+  return { data, isLoading: authState.status === "loading" }
 }
