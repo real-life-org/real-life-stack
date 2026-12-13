@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, Profiler, startTransition, StrictMode, Suspense, useLayoutEffect, useState, type ReactNode } from "react"
+import { act, Activity, createElement, Profiler, startTransition, StrictMode, Suspense, useLayoutEffect, useState, type ReactNode } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createObservable, itemContentHash, voteRecordInput, type AuthState, type Item, type ReactiveObservable, type RelationRecord, type User } from "@real-life/data-interface"
@@ -216,6 +216,87 @@ describe("useRequestState unter Suspense", () => {
     await act(async () => { w.antworte("a") })
     await ruhe()
     expect(letzter()).toMatchObject({ id: "a", loading: false, n: 1 })
+  })
+})
+
+/**
+ * Eine verdeckte Instanz bleibt dieselbe Anfrage (Runde 6): Ihre Effekte sind
+ * abgeschaltet, ihr State bleibt. Ein Ergebnis, das waehrenddessen eintrifft,
+ * gilt und ist beim Wiedereinblenden zu sehen.
+ */
+describe("useRequestState: verdeckt und wieder gezeigt", () => {
+  it("ein Suspense-Fallback verdeckt A, die Antwort trifft ein, A wird wieder sichtbar: geladen", async () => {
+    const offen = new Map<string, () => void>()
+    const data = {
+      ...ohneBeziehungen(),
+      getRelatedItems: (id: string) => new Promise<Item[]>((resolve) => {
+        offen.set(id, () => resolve([{ ...KOMMENTAR, data: { content: "x", replyTo: "c0" } } as Item]))
+      }),
+      observeRelatedItems: () => createObservable<Item[]>([]),
+    }
+    let wartet: { promise: Promise<void>; los: () => void } | null = null
+    function Haengt() {
+      if (wartet) throw wartet.promise
+      return null
+    }
+    let setzeHaengt: ((an: boolean) => void) | null = null
+    function App() {
+      const [haengt, setHaengt] = useState(false)
+      setzeHaengt = setHaengt
+      const r = useReplies("a", "c0")
+      const eintrag = { id: "a", loading: r.isLoading, n: r.data.length }
+      useLayoutEffect(() => { log.push(eintrag) })
+      return haengt ? <Haengt /> : null
+    }
+    await zeige(data, <Suspense fallback={<p>verdeckt</p>}><App /></Suspense>)
+    expect(letzter()).toMatchObject({ loading: true, n: 0 })
+    // Dringende Aktualisierung, kein Uebergang: Der Fallback verdeckt A.
+    let los: () => void = () => {}
+    wartet = { promise: new Promise<void>((resolve) => { los = resolve }), los: () => los() }
+    await act(async () => { setzeHaengt!(true) })
+    await ruhe()
+    expect(host.textContent).toContain("verdeckt")
+    await act(async () => { offen.get("a")!() })
+    await ruhe()
+    // Wieder sichtbar: Die Antwort, die waehrend des Verdeckens kam, gilt.
+    const w = wartet
+    wartet = null
+    await act(async () => { w.los(); setzeHaengt!(false) })
+    await ruhe()
+    expect(host.textContent).not.toContain("verdeckt")
+    expect(letzter()).toMatchObject({ loading: false, n: 1 })
+  })
+
+  it("<Activity>: eine optimistische Reaktion scheitert waehrend hidden; nach visible steht sie nicht mehr da", async () => {
+    let scheitere: (() => void) | null = null
+    const c = connector()
+    const data = {
+      ...c.data,
+      createItem: () => new Promise<Item>((_resolve, reject) => { scheitere = () => reject(new Error("Relay down")) }),
+      updateItem: async () => item("x", "reaction"), deleteItem: async () => {},
+    }
+    let reagiere: ((emoji: string) => Promise<void>) | null = null
+    function Leiste() {
+      const r = useReactions("a")
+      reagiere = r.react
+      const eintrag = { id: "a", loading: r.isLoading, n: r.data.length }
+      useLayoutEffect(() => { log.push(eintrag) })
+      return null
+    }
+    const mit = (mode: "visible" | "hidden") => <Activity mode={mode}><Leiste /></Activity>
+    await zeige(data, mit("visible"))
+    let laufend: Promise<void> | null = null
+    await act(async () => { laufend = reagiere!("👍") })
+    await ruhe()
+    expect(letzter()).toMatchObject({ n: 1 })
+    await zeige(data, mit("hidden"))
+    await act(async () => { scheitere!(); await laufend!.catch(() => {}) })
+    await ruhe()
+    log = []
+    await zeige(data, mit("visible"))
+    await ruhe()
+    expect(log.length).toBeGreaterThan(0)
+    expect(letzter()).toMatchObject({ n: 0 })
   })
 })
 
@@ -693,6 +774,38 @@ describe("Stimmen: erstes Lesen, eigene Stimme, Nachpruefung", () => {
   })
 })
 
+describe("Autorennamen gehoeren zur Anfrage", () => {
+  it("Kommentar B nach Connectorwechsel zeigt im ersten Commit nicht den Namen aus A", async () => {
+    const kommentar = (id: string) => ({ ...item(id, "comment", { content: "x" }), createdBy: "u1" }) as Item
+    const mitNamen = {
+      ...ohneBeziehungen(),
+      getRelatedItems: async () => [kommentar("ca")],
+      observeRelatedItems: () => createObservable<Item[]>([kommentar("ca")]),
+      getUser: async (id: string) => ({ id, displayName: "Ich" }),
+    }
+    const ohneNamen = {
+      ...ohneBeziehungen(),
+      getRelatedItems: async () => [kommentar("cb")],
+      observeRelatedItems: () => createObservable<Item[]>([kommentar("cb")]),
+    }
+    const namen: Array<{ id: string; name: string | undefined }> = []
+    function Autor({ id }: { id: string }) {
+      const r = useComments(id)
+      const eintrag = { id, name: r.data[0]?.authorName }
+      useLayoutEffect(() => { namen.push(eintrag) })
+      return null
+    }
+    await zeige(mitNamen, <Autor id="a" />)
+    await ruhe()
+    expect(namen.at(-1)).toEqual({ id: "a", name: "Ich" })
+    const vorWechsel = namen.length
+    await zeige(ohneNamen, <Autor id="b" />)
+    expect(namen[vorWechsel]).toEqual({ id: "b", name: "u1" })
+    await ruhe()
+    expect(namen.at(-1)).toEqual({ id: "b", name: "u1" })
+  })
+})
+
 describe("Optimistische Reaktion beim Nutzerwechsel", () => {
   it("u1 reagiert, der Schreibweg haengt, u2 meldet sich an: keine Reaktion als die von u2, und nichts wird unter u2 geschrieben", async () => {
     const mock = new MockConnector(
@@ -721,7 +834,11 @@ describe("Optimistische Reaktion beim Nutzerwechsel", () => {
     expect(meine.at(-1)).toBe(true)
     const intern = mock as unknown as { users: Array<{ id: string }>; currentUser: unknown; currentUserObs: { set(v: unknown): void }; authState: { set(v: unknown): void } }
     const u2 = intern.users.find((u) => u.id === "u2")!
+    const vorWechsel = meine.length
     await act(async () => { intern.currentUser = u2; intern.currentUserObs.set(u2); intern.authState.set({ status: "authenticated", user: u2 }) })
+    // Schon der ERSTE Commit nach dem Wechsel zeigt die Reaktion nicht als die von u2.
+    expect(meine.length).toBeGreaterThan(vorWechsel)
+    expect(meine[vorWechsel]).toBe(false)
     await ruhe()
     expect(meine.at(-1)).toBe(false)
     await act(async () => { while (offen.length) offen.shift()!(); await laufend })
