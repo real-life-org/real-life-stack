@@ -263,12 +263,31 @@ function isDateTime(value: Json | undefined): boolean {
 }
 
 /**
- * An RFC 3339 `date-time` (the `format` of the base/v1 schema) as
- * milliseconds since 1970, or null when the value is not one. Checked and
- * computed field by field: no rule here relies on a date parser
- * normalising for it. A leap second counts as the next second.
+ * A point in time without loss: whole seconds since 1970 and the digits
+ * of the fraction of a second, without trailing zeros.
  */
-export function dateTimeInstant(value: unknown): number | null {
+export interface Instant {
+  seconds: number
+  fraction: string
+}
+
+/** Orders two instants: negative when `a` is earlier. */
+export function compareInstants(a: Instant, b: Instant): number {
+  if (a.seconds !== b.seconds) return a.seconds - b.seconds
+  const length = Math.max(a.fraction.length, b.fraction.length)
+  const left = a.fraction.padEnd(length, "0")
+  const right = b.fraction.padEnd(length, "0")
+  return left < right ? -1 : left > right ? 1 : 0
+}
+
+/**
+ * An RFC 3339 `date-time` (the `format` of the base/v1 schema) as an
+ * instant, or null when the value is not one. Checked and computed field
+ * by field: no rule here relies on a date parser normalising for it, and
+ * the fraction of a second keeps all its digits. A leap second counts as
+ * the next second.
+ */
+export function dateTimeInstant(value: unknown): Instant | null {
   if (typeof value !== "string") return null
   const match = DATE_TIME_PATTERN.exec(value)
   if (!match) return null
@@ -280,11 +299,11 @@ export function dateTimeInstant(value: unknown): number | null {
   const offsetHours = match[9] === undefined ? 0 : Number(match[9])
   const offsetMinutes = match[10] === undefined ? 0 : Number(match[10])
   if (offsetHours > 23 || offsetMinutes > 59) return null
-  const millis = match[7] === undefined ? 0 : Number(`0.${match[7]}`) * 1000
   const local = new Date(0)
   local.setUTCFullYear(year, month - 1, day)
   local.setUTCHours(hour, minute, second, 0)
-  return local.getTime() + millis - sign * (offsetHours * 60 + offsetMinutes) * 60_000
+  const seconds = local.getTime() / 1000 - sign * (offsetHours * 60 + offsetMinutes) * 60
+  return { seconds, fraction: (match[7] ?? "").replace(/0+$/, "") }
 }
 
 function daysInMonth(year: number, month: number): number {

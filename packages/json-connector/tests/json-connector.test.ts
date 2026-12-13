@@ -204,6 +204,21 @@ describe("order (spec reaktivitaet: filter, sort, slice)", () => {
   })
 })
 
+describe("order with fractions of a second (review #664, round 2)", () => {
+  it("compares fractions beyond milliseconds without loss", async () => {
+    http.serve(URL_A, json(doc([
+      item("first", { createdAt: "2026-11-19T10:00:00.000000001Z" }),
+      item("second", { createdAt: "2026-11-19T10:00:00.000000002Z" }),
+      item("short", { createdAt: "2026-11-19T10:00:00.0000000015Z" }),
+      item("plain", { createdAt: "2026-11-19T10:00:00Z" }),
+    ])))
+    connect()
+    await connector.init()
+    expect((await connector.getItems()).map((i) => i.id)).toEqual(["second", "short", "first", "plain"])
+    expect((await connector.getItems({ limit: 1 })).map((i) => i.id)).toEqual(["second"])
+  })
+})
+
 describe("users", () => {
   it("looks up the users of the document and answers null for anyone else", async () => {
     http.serve(URL_A, json(doc([item("one")], [{ id: "reallife-lab", displayName: "RealLife Lab" }])))
