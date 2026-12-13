@@ -17,7 +17,6 @@ export {
 export * from "./item-types.js"
 export * from "./mirror.js"
 import { isAuthorialItemType, isAuthoredItemType } from "./claims.js"
-import { normalizeItemType } from "./type-manifest.js"
 export * from "./votes.js"
 export * from "./relation-count.js"
 export * from "./attends.js"
@@ -1207,18 +1206,11 @@ export function assertAuthoredTypeUnchanged(
   existing: Pick<Item, "type">,
   updates: Partial<Item>,
 ): void {
-  if (updates.type === undefined || sameClasses(existing.type, updates.type)) return
+  if (updates.type === undefined || updates.type === existing.type) return
   if (!isAuthoredItemType(existing.type) && !isAuthoredItemType(updates.type)) return
   throw new Error(
     `cannot change type between "${existing.type}" and "${updates.type}" — authorship would be misattributed`,
   )
-}
-
-/** Same class set, whatever the spelling (Spec 06, Regel 6: identity is the IRI). */
-function sameClasses(a: string | readonly string[], b: string | readonly string[]): boolean {
-  const left = normalizeItemType(a)
-  const right = normalizeItemType(b)
-  return left.length === right.length && left.every((t) => right.includes(t))
 }
 
 export function withEditStamp<T extends Record<string, unknown>>(
