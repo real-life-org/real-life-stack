@@ -174,66 +174,77 @@ function matchesRelationFilter(record: RelationRecord, filter?: RelationRecordFi
   return true
 }
 
+/**
+ * Die Projektion je Item-Objekt: Ein unveraendertes Item (dasselbe Objekt)
+ * behaelt seinen Datensatz. Items werden ersetzt, nicht veraendert.
+ */
+const recordOfItem = new WeakMap<Item, RelationRecord | null>()
+
+function cachedRecordFromItem(item: Item): RelationRecord | null {
+  if (recordOfItem.has(item)) return recordOfItem.get(item)!
+  const record = relationRecordFromItem(item)
+  recordOfItem.set(item, record)
+  return record
+}
+
 function recordsFromItems(items: Item[], filter?: RelationRecordFilter): RelationRecord[] {
   const records: RelationRecord[] = []
   for (const item of items) {
-    const record = relationRecordFromItem(item)
+    const record = cachedRecordFromItem(item)
     if (record && matchesRelationFilter(record, filter)) records.push(record)
   }
   return records
 }
 
-function mapObservable<T, U>(source: Observable<T>, map: (value: T) => U): Observable<U> {
-  return {
-    get current() {
-      return map(source.current)
-    },
-    get loaded() {
-      return source.loaded
-    },
-    subscribe(callback) {
-      return source.subscribe((value) => callback(map(value)))
-    },
+function sameElements<T>(left: readonly T[], right: readonly T[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index])
+}
+
+/**
+ * Eine Projektion ueber Observables (Spec 02, Observable): `current` ist
+ * zwischen zwei Aenderungen der Quellen dieselbe Referenz — neu berechnet
+ * wird nur, wenn eine Quelle einen anderen Wert liefert, und ein Ergebnis
+ * mit denselben Elementen behaelt die bisherige Liste. Beobachter hoeren von
+ * jeder Aenderung der Liste oder von `loaded`, mit genau der Liste, die
+ * `current` danach liefert.
+ */
+function projectObservable<U extends readonly unknown[]>(
+  sources: readonly Observable<unknown>[],
+  project: (values: unknown[]) => U,
+): Observable<U> {
+  let inputs: unknown[] | null = null
+  let output: U | null = null
+  const current = (): U => {
+    const next = sources.map((source) => source.current)
+    if (inputs === null || output === null || !sameElements(inputs, next)) {
+      const projected = project(next)
+      output = output !== null && sameElements(output, projected) ? output : projected
+      inputs = next
+    }
+    return output!
   }
-}
-
-function combinedLoaded(left: Observable<unknown>, right: Observable<unknown>): boolean {
-  return left.loaded !== false && right.loaded !== false
-}
-
-function sameItems(left: Item[], right: Item[]): boolean {
-  return left.length === right.length && left.every((item, index) => item === right[index])
-}
-
-function combineItemObservables(
-  left: Observable<Item[]>,
-  right: Observable<Item[]>,
-  map: (leftItems: Item[], rightItems: Item[]) => Item[],
-): Observable<Item[]> {
+  const loaded = () => sources.every((source) => source.loaded !== false)
   return {
     get current() {
-      return map(left.current, right.current)
+      return current()
     },
     get loaded() {
-      return combinedLoaded(left, right)
+      return loaded()
     },
     subscribe(callback) {
-      let previous = map(left.current, right.current)
-      let wasLoaded = combinedLoaded(left, right)
+      let toldValue = current()
+      let toldLoaded = loaded()
       const emit = () => {
-        const next = map(left.current, right.current)
-        const isLoaded = combinedLoaded(left, right)
-        if (!sameItems(previous, next) || wasLoaded !== isLoaded) {
-          previous = next
-          wasLoaded = isLoaded
-          callback(next)
-        }
+        const value = current()
+        const isLoaded = loaded()
+        if (value === toldValue && isLoaded === toldLoaded) return
+        toldValue = value
+        toldLoaded = isLoaded
+        callback(value)
       }
-      const unsubscribeLeft = left.subscribe(emit)
-      const unsubscribeRight = right.subscribe(emit)
+      const unsubscribes = sources.map((source) => source.subscribe(emit))
       return () => {
-        unsubscribeLeft()
-        unsubscribeRight()
+        for (const unsubscribe of unsubscribes) unsubscribe()
       }
     },
   }
@@ -455,7 +466,7 @@ export function createDefaultRelationStore(
   }
 
   const observeRelationRecords = (filter?: RelationRecordFilter): Observable<RelationRecord[]> => {
-    return mapObservable(connector.observe({ type: "relation" }), (items) => recordsFromItems(items, filter))
+    return projectObservable([connector.observe({ type: "relation" })], ([items]) => recordsFromItems(items as Item[], filter))
   }
 
   const getRelationNeighbors = async (endpoint: string, predicate?: string): Promise<Item[]> => {
@@ -467,10 +478,9 @@ export function createDefaultRelationStore(
   }
 
   const observeRelationNeighbors = (endpoint: string, predicate?: string): Observable<Item[]> => {
-    return combineItemObservables(
-      connector.observe({ type: "relation" }),
-      connector.observe({}),
-      (relationItems, allItems) => relationNeighbors(relationItems, allItems, endpoint, predicate),
+    return projectObservable(
+      [connector.observe({ type: "relation" }), connector.observe({})],
+      ([relationItems, allItems]) => relationNeighbors(relationItems as Item[], allItems as Item[], endpoint, predicate),
     )
   }
 

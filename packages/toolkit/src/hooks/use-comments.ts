@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState, startTransition } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import type { Item, RelatedItemsOptions } from "@real-life/data-interface"
 import { isWritable, hasRelations, hasUserLookup, isAuthenticatable, deriveContext, compareNewestFirst } from "@real-life/data-interface"
 import { useOptionalConnector, useConnector } from "./connector-context"
+import { useObservableSnapshot } from "./use-observable-snapshot"
 import { standingMark, useCanVerifyItems, useItemStandings, type StandingMark } from "./use-item-standing"
 
 const NO_COMMENT_ITEMS: Item[] = []
@@ -79,17 +80,10 @@ export function useComments(itemId: string): UseCommentsResult {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connector, supportsRelations, itemId, optionsKey])
 
-  const [relatedItems, setAllComments] = useState<Item[]>(observable?.current ?? [])
-  const update = useCallback((items: Item[]) => startTransition(() => setAllComments(items)), [])
-
-  useEffect(() => {
-    if (!observable) {
-      setAllComments(NO_COMMENT_ITEMS)
-      return
-    }
-    setAllComments(observable.current)
-    return observable.subscribe(update)
-  }, [observable, update])
+  // Wert und `loaded` aus demselben Observable (Spec 02, Observable): Beim
+  // Wechsel des Items oder Connectors zeigt schon der erste Commit die neue
+  // Quelle; ohne RelationCapable sofort leer und nicht ladend.
+  const { data: relatedItems, isLoading } = useObservableSnapshot(observable, NO_COMMENT_ITEMS)
 
   // Standing per comment: marks for unsigned/altered, and invalid comments
   // without a claim are not shown at all.
@@ -210,7 +204,7 @@ export function useComments(itemId: string): UseCommentsResult {
     allComments,
     marks,
     authors: resolvedAuthors,
-    isLoading: false,
+    isLoading,
     canComment,
     createComment,
   }

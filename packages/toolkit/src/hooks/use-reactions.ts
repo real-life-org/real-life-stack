@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState, startTransition } from "react"
-import type { Item } from "@real-life/data-interface"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import type { Item, User } from "@real-life/data-interface"
 import { isWritable, hasRelations, hasUserLookup, isAuthenticatable, deriveContext, hasItemType } from "@real-life/data-interface"
 import { useConnector } from "./connector-context"
 import { standingMark, standingStateCounts, useCanVerifyItems, useItemStandings } from "./use-item-standing"
+import { useObservableSnapshot } from "./use-observable-snapshot"
+
+const NO_REACTION_ITEMS: Item[] = []
 
 /** Aggregated reaction for a single emoji. */
 export interface AggregatedReaction {
@@ -108,7 +111,10 @@ export function useReactions(itemId: string): UseReactionsResult {
     () => (canRelate ? connector.observeRelatedItems(itemId, "reactsTo", { direction: "to" }) : null),
     [canRelate, connector, itemId],
   )
-  const [relatedReactions, setReactionItems] = useState<Item[]>(relatedObservable?.current ?? [])
+  // Wert und `loaded` aus demselben Observable (Spec 02, Observable): Beim
+  // Wechsel des Items oder Connectors zeigt schon der erste Commit die neue
+  // Quelle; ohne RelationCapable sofort leer und nicht ladend.
+  const { data: relatedReactions, isLoading } = useObservableSnapshot(relatedObservable, NO_REACTION_ITEMS)
   // Only reactions that count (spec 08 → Beleg erforderlich: attested or
   // unsigned) — invalid ones and those still being verified do not.
   const standings = useItemStandings(relatedReactions)
@@ -116,19 +122,10 @@ export function useReactions(itemId: string): UseReactionsResult {
     () => relatedReactions.filter((reaction) => isReaction(reaction) && standingStateCounts(standings.get(reaction.id))),
     [relatedReactions, standings],
   )
-  useEffect(() => {
-    if (!relatedObservable) return
-    setReactionItems(relatedObservable.current)
-    return relatedObservable.subscribe((items) => startTransition(() => setReactionItems(items)))
-  }, [relatedObservable])
-
-  const [currentUserId, setCurrentUserId] = useState<string | undefined>(undefined)
-  useEffect(() => {
-    if (!isAuthenticatable(connector)) return
-    const observable = connector.observeCurrentUser()
-    setCurrentUserId(observable.current?.id)
-    return observable.subscribe((user) => setCurrentUserId(user?.id))
-  }, [connector])
+  // Der angemeldete Mensch ueber denselben Helfer: Beim Connectorwechsel gilt
+  // schon im ersten Commit der neue (ohne Anmeldung: niemand).
+  const userObservable = useMemo(() => (isAuthenticatable(connector) ? connector.observeCurrentUser() : null), [connector])
+  const currentUserId = useObservableSnapshot<User | null>(userObservable, null).data?.id
 
   const canWrite = isWritable(connector)
   // Authenticatable connectors additionally need a logged-in user — reactions
@@ -275,7 +272,8 @@ export function useReactions(itemId: string): UseReactionsResult {
   return {
     data: reactions,
     react,
-    isLoading: relatedObservable === null,
+    // Aus `loaded` des Observables (Spec 02, Observable, Regel 4).
+    isLoading,
     canReact,
     error,
   }

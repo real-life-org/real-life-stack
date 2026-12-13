@@ -1243,3 +1243,27 @@ describe("SupabaseConnector — item queries against the fake store", () => {
     expect(await connector.getItem(created.id)).toBeNull()
   })
 })
+
+describe("SupabaseConnector — observable reference stability (spec 02, Observable)", () => {
+  it("observeProfileShares returns the same map when read twice without a change", async () => {
+    const { connector } = await makeConnector()
+    const shares = connector.observeProfileShares()
+    const first = shares.current
+    expect(shares.current).toBe(first)
+  })
+
+  it("observe, observeItem and the relation facade return the same reference when read twice", async () => {
+    const { connector, userId } = await makeConnector()
+    const item = await connector.createItem({ type: "note", createdBy: userId, data: { title: "x" } })
+    await flush()
+    for (const observable of [
+      connector.observe({}),
+      connector.observeItem(item.id),
+      connector.observeRelationRecords(),
+      connector.observeRelationNeighbors(`global:${userId}`),
+    ]) {
+      const first = observable.current
+      expect(observable.current).toBe(first)
+    }
+  })
+})
