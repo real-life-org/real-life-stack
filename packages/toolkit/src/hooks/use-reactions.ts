@@ -114,15 +114,16 @@ export function useReactions(itemId: string): UseReactionsResult {
       if (userId) ids.push(userId)
       byEmoji.set(emoji, ids)
     }
+    // The optimistic own reaction counts too, so the tooltip does not lag
+    // behind the pill it belongs to. It goes first: related items come newest
+    // first, so the confirmed reaction will lead its ties too — no jump.
+    if (pending?.emoji) add(pending.emoji, currentUserId)
     for (const reaction of reactionItems) {
       if (pending && currentUserId && reaction.createdBy === currentUserId) continue
       const emoji = reaction.data.emoji
       if (typeof emoji !== "string" || !emoji) continue
       add(emoji, reaction.createdBy)
     }
-    // The optimistic own reaction counts too, so the tooltip does not lag
-    // behind the pill it belongs to.
-    if (pending?.emoji) add(pending.emoji, currentUserId)
     return [...byEmoji.entries()]
       .map(([emoji, userIds]) => ({
         emoji,
@@ -159,11 +160,13 @@ export function useReactions(itemId: string): UseReactionsResult {
           return
         }
       }
-      const existingMine = userId ? existingReactions.find((r) => r.createdBy === userId) : undefined
+      // One reaction per user: all own items go, not just one — a leftover
+      // would bring the reaction back after the overlay drops.
+      const existingMine = userId ? existingReactions.filter((r) => r.createdBy === userId) : []
       if (latestRef.current !== requestId) return
 
-      if (existingMine) {
-        await writableConnector.deleteItem(existingMine.id)
+      for (const mine of existingMine) {
+        await writableConnector.deleteItem(mine.id)
         if (latestRef.current !== requestId) return
       }
 

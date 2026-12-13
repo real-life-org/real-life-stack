@@ -1,0 +1,113 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react"
+import { createRoot } from "react-dom/client"
+import { afterEach, describe, expect, it } from "vitest"
+import type { Item } from "@real-life/data-interface"
+import { MockConnector } from "@real-life/mock-connector"
+import { ConnectorProvider } from "../src/hooks/connector-context"
+import { useReactions, type UseReactionsResult } from "../src/hooks/use-reactions"
+
+;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+/**
+ * Related items come newest first (reaktivitaet.md §8), so among pills with
+ * the same count the one with the most recent reaction leads. The optimistic
+ * pill must stand where the confirmed one will, and taking a reaction back
+ * must remove every own reaction item, not just one.
+ */
+
+const ME = "me"
+const POST = "post-1"
+
+const reaction = (id: string, emoji: string, by: string, createdAt: string): Item =>
+  ({ id, type: "reaction", createdAt, createdBy: by, data: { emoji },
+     relations: [{ predicate: "reactsTo", target: `item:${POST}` }] }) as Item
+
+async function mountReactions(items: Item[]) {
+  const all = [{ id: POST, type: "post", createdAt: "2026-01-01T00:00:00.000Z", createdBy: "a", data: {} } as Item, ...items]
+  const connector = new MockConnector(
+    {
+      items: all,
+      groups: [{ id: "g", name: "G", data: {} }],
+      users: [{ id: ME, displayName: "Ich" }, { id: "a", displayName: "A" }, { id: "b", displayName: "B" }],
+      groupMembers: { g: [ME, "a", "b"] },
+      groupItems: { g: all.map((i) => i.id) },
+    } as never,
+    { allowFixtureAuthors: true },
+  )
+  await connector.init()
+  connector.setCurrentGroup("g")
+  await connector.authenticate("mock", {})
+
+  const orders: string[][] = []
+  let hook: UseReactionsResult | null = null
+  const Probe = () => {
+    hook = useReactions(POST)
+    orders.push(hook.data.map((r) => `${r.emoji}${r.count}${r.isMyReaction ? "*" : ""}`))
+    return null
+  }
+  const host = document.createElement("div")
+  const root = createRoot(host)
+  await act(async () => {
+    root.render(createElement(ConnectorProvider, { connector: connector as never }, createElement(Probe)))
+  })
+  const settle = async () => {
+    for (let round = 0; round < 5; round++) {
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)) })
+    }
+  }
+  await settle()
+  return {
+    connector,
+    orders,
+    hook: () => hook!,
+    settle,
+    unmount: () => act(async () => root.unmount()),
+  }
+}
+
+let cleanup: (() => Promise<void>) | null = null
+afterEach(async () => {
+  await cleanup?.()
+  cleanup = null
+})
+
+describe("useReactions with newest-first related items", () => {
+  it("puts the optimistic own pill where the confirmed one will stand (tie in count)", async () => {
+    const view = await mountReactions([
+      reaction("r-a", "❤️", "a", "2026-01-01T00:00:01.000Z"),
+      reaction("r-b", "👍", "b", "2026-01-01T00:00:02.000Z"),
+    ])
+    cleanup = view.unmount
+    expect(view.hook().data.map((r) => r.emoji)).toEqual(["👍", "❤️"])
+
+    const before = view.orders.length
+    await act(async () => { await view.hook().react("🎉") })
+    await view.settle()
+
+    const confirmed = view.hook().data.map((r) => `${r.emoji}${r.count}${r.isMyReaction ? "*" : ""}`)
+    expect(confirmed).toEqual(["🎉1*", "👍1", "❤️1"])
+    // Every render after the click that already shows the own pill shows it
+    // at its final place: no jump from the end to the front.
+    const withOwnPill = view.orders.slice(before).filter((order) => order.some((pill) => pill.startsWith("🎉")))
+    expect(withOwnPill.length).toBeGreaterThan(0)
+    for (const order of withOwnPill) expect(order).toEqual(confirmed)
+  })
+
+  it("taking a reaction back removes every own reaction item, so nothing of mine is left", async () => {
+    const view = await mountReactions([
+      reaction("r-old", "👍", ME, "2026-01-01T00:00:01.000Z"),
+      reaction("r-new", "👍", ME, "2026-01-01T00:00:02.000Z"),
+      reaction("r-a", "❤️", "a", "2026-01-01T00:00:03.000Z"),
+    ])
+    cleanup = view.unmount
+    expect(view.hook().data.find((r) => r.emoji === "👍")).toMatchObject({ count: 2, isMyReaction: true })
+
+    await act(async () => { await view.hook().react("👍") })
+    await view.settle()
+
+    const left = await view.connector.getRelatedItems(POST, "reactsTo", { direction: "to" })
+    expect(left.filter((item) => item.createdBy === ME)).toEqual([])
+    expect(view.hook().data.map((r) => `${r.emoji}${r.count}${r.isMyReaction ? "*" : ""}`)).toEqual(["❤️1"])
+  })
+})
