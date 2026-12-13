@@ -663,6 +663,9 @@ describe("every order of requests, answers, timeouts and dispose, against the mo
   const urlOf = (id: string) => `/data/${id}.json`
 
   it("shows exactly what the model says after every answer that counts, tells every change once, and nothing after dispose", async () => {
+    // How often each branch did something, over all seeds: each must be reached.
+    const reached = new Map<string, number>()
+    const hit = (branch: string) => reached.set(branch, (reached.get(branch) ?? 0) + 1)
     for (let seed = 1; seed <= 150; seed++) {
       http = new FakeHttp()
       const pick = random(seed)
@@ -683,6 +686,7 @@ describe("every order of requests, answers, timeouts and dispose, against the mo
       let n = 0
       const expectModel = (where: string) => {
         if (disposed) {
+          hit("check after dispose")
           expect(show(), where).toBe(disposed.show)
           expect(told.length, where).toBe(disposed.told)
           expect(http.requests.length, where).toBe(disposed.requests)
@@ -696,9 +700,17 @@ describe("every order of requests, answers, timeouts and dispose, against the mo
 
       for (let step = 0; step < 40; step++) {
         const where = `seed ${seed}, step ${step}`
-        switch (pick(8)) {
+        // Every third seed disposes at a fixed step and goes on acting and checking.
+        if (seed % 3 === 0 && step === 25) {
+          await settle()
+          await c.dispose()
+          disposed = { show: show(), told: told.length, requests: http.requests.length }
+          hit("dispose")
+        }
+        switch (pick(7)) {
           case 0:
             void c.refresh(IDS[pick(IDS.length)])
+            hit("refresh")
             break
           case 1: {
             // A document arrives, its body held back.
@@ -713,6 +725,7 @@ describe("every order of requests, answers, timeouts and dispose, against the mo
             const d = { ref: String(n++), ids: [...ids] }
             http.replyTo(request, { ...json(doc(...d.ids.map((id) => item(id)))), bodyGate: gate })
             held.set(request, { open: release, d })
+            hit("document arrives, body held")
             break
           }
           case 2: {
@@ -726,6 +739,7 @@ describe("every order of requests, answers, timeouts and dispose, against the mo
             open()
             await settle()
             if (counts && !disposed) model.deliver(sourceOf(request.url), d)
+            hit(counts ? "body arrives and counts" : "body arrives too late")
             expectModel(where)
             break
           }
@@ -738,12 +752,14 @@ describe("every order of requests, answers, timeouts and dispose, against the mo
             else http.replyTo(request, new TypeError("offline"))
             await settle()
             if (!disposed) model.fail(sourceOf(request.url))
+            hit("fast error")
             expectModel(where)
             break
           }
           case 4: {
             // Microtasks run only partly.
             for (let k = pick(8); k > 0; k--) await Promise.resolve()
+            hit("microtasks half-run")
             break
           }
           case 5: {
@@ -752,26 +768,31 @@ describe("every order of requests, answers, timeouts and dispose, against the mo
             await vi.advanceTimersByTimeAsync(1_000)
             await settle()
             if (!disposed) for (const r of timingOut) model.fail(sourceOf(r.url))
+            hit(timingOut.length > 0 ? "timeout ends requests" : "timeout with nothing open")
             expectModel(where)
             break
           }
           case 6: {
             await settle()
+            hit("quiet check")
             expectModel(where)
             break
           }
-          case 7:
-            if (disposed || pick(4) !== 0) break
-            await settle()
-            await c.dispose()
-            disposed = { show: show(), told: told.length, requests: http.requests.length }
-            break
         }
         const owned = IDS.map((id) => live().filter((r) => r.url === urlOf(id)).length)
         expect(Math.max(...owned), `${where}: two requests of one source`).toBeLessThanOrEqual(1)
       }
       for (let i = 1; i < told.length; i++) expect(told[i], `seed ${seed}: told without a change`).not.toBe(told[i - 1])
+      if (model.loaded) hit("first picture drawn")
+      if (model.states().includes("stale")) hit("ends with a stale source")
       await c.dispose()
+    }
+    for (const branch of [
+      "refresh", "document arrives, body held", "body arrives and counts", "body arrives too late", "fast error",
+      "microtasks half-run", "timeout ends requests", "timeout with nothing open", "quiet check", "dispose",
+      "check after dispose", "first picture drawn", "ends with a stale source",
+    ]) {
+      expect(reached.get(branch) ?? 0, branch).toBeGreaterThan(0)
     }
   })
 })
