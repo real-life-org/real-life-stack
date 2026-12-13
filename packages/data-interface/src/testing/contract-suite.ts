@@ -28,6 +28,7 @@ import {
   hasItemClaimVerification,
   hasRelations,
   isWritable,
+  sortNewestFirst,
 } from "../index.js"
 
 export interface ContractContext {
@@ -209,28 +210,33 @@ export function describeDataInterfaceContract(name: string, harness: ContractHar
           if (!isWritable(connector) || !hasRelations(connector)) return
           const type = unique("ct-related")
           const predicate = unique("ct-rel")
-          const tick = () => new Promise((resolve) => setTimeout(resolve, 5))
+          // No pauses: a connector may stamp createdAt in whole seconds, so the
+          // three items can share an instant. The expected order is derived
+          // from what the connector actually stamped — newest first, ties by
+          // id (compareNewestFirst). The helper tests pin the order with
+          // fixed timestamps.
           const old = await connector.createItem({ type, createdBy: currentUserId, data: { title: "old" } })
-          await tick()
           const root = await connector.createItem({
             type,
             createdBy: currentUserId,
             data: { title: "root" },
             relations: [{ predicate, target: `item:${old.id}` }],
           })
-          await tick()
           const fresh = await connector.createItem({
             type,
             createdBy: currentUserId,
             data: { title: "fresh" },
             relations: [{ predicate, target: `item:${root.id}` }],
           })
+          const stamped = await Promise.all([old.id, fresh.id].map((id) => connector.getItem(id)))
+          const expected = sortNewestFirst(stamped.map((item) => item!)).map((item) => item.id)
+
           const all = await connector.getRelatedItems(root.id, predicate, { direction: "both" })
-          expect(all.map((i) => i.id)).toEqual([fresh.id, old.id])
+          expect(all.map((i) => i.id)).toEqual(expected)
           const first = await connector.getRelatedItems(root.id, predicate, { direction: "both", limit: 1 })
-          expect(first.map((i) => i.id)).toEqual([fresh.id])
+          expect(first.map((i) => i.id)).toEqual(expected.slice(0, 1))
           const second = await connector.getRelatedItems(root.id, predicate, { direction: "both", limit: 1, offset: 1 })
-          expect(second.map((i) => i.id)).toEqual([old.id])
+          expect(second.map((i) => i.id)).toEqual(expected.slice(1, 2))
         })
       })
 
