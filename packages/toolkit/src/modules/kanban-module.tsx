@@ -2,7 +2,7 @@
 
 import { useState, useMemo, useCallback, type DragEvent } from "react"
 import { ChevronDown, ChevronRight, Layers, LayoutList, Settings } from "lucide-react"
-import { hasItemGroups, type Item } from "@real-life/data-interface"
+import { hasItemGroups, isWritable, type Item } from "@real-life/data-interface"
 
 import { useConnector } from "../hooks/connector-context"
 import { useItemFocus } from "../hooks/use-item-focus"
@@ -67,6 +67,12 @@ export function KanbanModule({ items: tasks = [], itemsLoading: tasksLoading = f
     [isAggregate],
   )
   const updateItem = useUpdateItem()
+  // Ohne ItemWriter ist das Board read-only (kanban.md, Regel 5 und
+  // Capabilities): keine ziehbaren Karten, keine Drops, die schreiben wollen.
+  const readOnly = !isWritable(connector)
+  // „Nach Gruppe" braucht die Zuordnung Item → Space und Spaces, in die sie
+  // zeigt; ohne beides ist die Gruppierung leer und der Umschalter bedeutet nichts.
+  const canGroupBySpace = isAggregate && hasItemGroups(connector) && groups.length > 0
   // Tags, Typen und Suchtext hat der Host angewendet; „Nur meine" und die
   // Zuweisung bedeuten nur hier etwas und bleiben darum lokal (Spec
   // shared-components → Filter-State, Regel 2).
@@ -102,7 +108,7 @@ export function KanbanModule({ items: tasks = [], itemsLoading: tasksLoading = f
 
   // Group tasks by their group for the grouped view
   const tasksByGroup = useMemo(() => {
-    if (!isAggregate || !groupedView || !hasItemGroups(connector)) return null
+    if (!canGroupBySpace || !groupedView || !hasItemGroups(connector)) return null
     const map = new Map<string, Item[]>()
     for (const g of concreteGroups) {
       map.set(g.id, [])
@@ -118,7 +124,7 @@ export function KanbanModule({ items: tasks = [], itemsLoading: tasksLoading = f
       }
     }
     return map
-  }, [isAggregate, groupedView, connector, concreteGroups, filteredTasks])
+  }, [canGroupBySpace, groupedView, connector, concreteGroups, filteredTasks])
 
   const toggleGroupCollapse = useCallback((groupId: string) => {
     setCollapsedGroups((prev) => {
@@ -129,7 +135,7 @@ export function KanbanModule({ items: tasks = [], itemsLoading: tasksLoading = f
     })
   }, [])
 
-  const viewModeToggle = isAggregate ? (
+  const viewModeToggle = canGroupBySpace ? (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button variant="outline" size="sm" className="shrink-0">
@@ -154,7 +160,7 @@ export function KanbanModule({ items: tasks = [], itemsLoading: tasksLoading = f
   ) : undefined
 
   const moveToGroup = useCallback((itemId: string, targetGroupId: string) => {
-    if (!hasItemGroups(connector)) return
+    if (!hasItemGroups(connector) || !isWritable(connector)) return
     const currentGroupId = connector.getItemGroupId(itemId)
     if (currentGroupId !== targetGroupId) {
       connector.moveItemToGroup(itemId, targetGroupId)
@@ -203,13 +209,16 @@ export function KanbanModule({ items: tasks = [], itemsLoading: tasksLoading = f
       <ModuleToolbar
         drawerExtra={
           <>
-            <FilterSection label={t("kanban.quickFilter")}>
-              <FilterToggle
-                label={t("kanban.myTasksOnly")}
-                value={myItemsOnly}
-                onChange={setMyItemsOnly}
-              />
-            </FilterSection>
+            {/* „Nur meine" bedeutet nur mit einem aktuellen Nutzer etwas (Authenticatable). */}
+            {currentUser && (
+              <FilterSection label={t("kanban.quickFilter")}>
+                <FilterToggle
+                  label={t("kanban.myTasksOnly")}
+                  value={myItemsOnly}
+                  onChange={setMyItemsOnly}
+                />
+              </FilterSection>
+            )}
             {memberOptions.length > 0 && (
               <FilterSection label={t("calendar.assignment")}>
                 <FilterMultiSelect
@@ -320,6 +329,7 @@ export function KanbanModule({ items: tasks = [], itemsLoading: tasksLoading = f
                   <KanbanBoard
                     items={groupTasks}
                     users={members}
+                    readOnly={readOnly}
                     onMoveItem={handleMoveItem}
                     onItemClick={handleItemClick}
                     activeItemId={activeItemId}
@@ -349,6 +359,7 @@ export function KanbanModule({ items: tasks = [], itemsLoading: tasksLoading = f
                 <KanbanBoard
                   items={tasksByGroup.get("__ungrouped__")!}
                   users={members}
+                  readOnly={readOnly}
                   onMoveItem={handleMoveItem}
                   onItemClick={handleItemClick}
                   activeItemId={activeItemId}
@@ -363,6 +374,7 @@ export function KanbanModule({ items: tasks = [], itemsLoading: tasksLoading = f
         <KanbanBoard
           items={filteredTasks}
           users={members}
+          readOnly={readOnly}
           onMoveItem={handleMoveItem}
           onItemClick={handleItemClick}
           activeItemId={activeItemId}
