@@ -46,9 +46,10 @@ function handle(value = doc()) {
 }
 
 describeDataInterfaceContract("WotConnector", {
-  // Live-Meldungen braucht die volle Replikations-Laufzeit; die Meldungsfaelle
-  // der Referenzstabilitaet stehen in den connector-eigenen Reaktivitaetstests.
-  observesLive: false,
+  // Schreibvorgaenge meldet dieser Harness nicht (`notifyAllObservers` leert
+  // unten nur den Cache); die Schreibmeldungen stehen in den connector-eigenen
+  // Reaktivitaetstests. Der initiale `loaded`-Wechsel laeuft hier mit.
+  notifiesWrites: false,
   async makeConnector() {
     const identity = await makeIdentity()
     const current = handle()

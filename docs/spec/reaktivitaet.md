@@ -90,7 +90,7 @@ function useComments(itemId: string) {
 ### Regeln
 
 - `observe(filter)` gibt eine **stabile Referenz** zurück (gecached per `JSON.stringify(filter)`)
-- `current` ist zwischen zwei Änderungen dieselbe Referenz, und jede Änderung des Werts oder von `loaded` wird gemeldet ([02 → Observable, Regel 7](02-data-interface.md#observable))
+- `current` ist zwischen zwei Änderungen dieselbe Referenz, veröffentlichte Werte sind unveränderlich, und was sich an `current` oder `loaded` geändert hat, wird gemeldet, gebündelt erlaubt ([02 → Observable, Regel 7](02-data-interface.md#observable))
 - Der Connector ruft `notifyAllObservers()` bei **jeder** Mutation (create, update, delete)
 - Hooks lesen Wert und `loaded` bei jedem Render aus dem aktiven Observable und kopieren den Wert nicht in eigenen State; der gemeinsame Weg dafür ist `useObservableSnapshot` (`useSyncExternalStore`)
 - Observables werden in `dispose()` via `destroy()` aufgeräumt

@@ -81,12 +81,13 @@ export interface ContractHarness {
    */
   observesGroupScopeLive?: boolean
   /**
-   * `false`, wenn der Harness überhaupt keine Live-Meldungen trägt
-   * (WoT-Light-Harness ohne Replikations-Laufzeit). Die Fälle, die auf eine
-   * Meldung nach einer Änderung warten, entfallen dann; sie stehen im
-   * connector-eigenen Test.
+   * `false`, wenn der Harness Schreibvorgänge nicht meldet (WoT-Light-Harness:
+   * `notifyAllObservers` leert dort nur den Cache, die Replikations-Laufzeit
+   * fehlt). Die Fälle, die auf eine Meldung nach einem Schreiben warten,
+   * werden dann als übersprungen ausgewiesen; sie stehen im connector-eigenen
+   * Test. Der `loaded`-Fall läuft trotzdem.
    */
-  observesLive?: boolean
+  notifiesWrites?: boolean
 }
 
 let uniqueCounter = 0
@@ -755,22 +756,48 @@ export function describeDataInterfaceContract(name: string, harness: ContractHar
         expect(observable.current).toBe(first)
         expect(observable.loaded).toBe(firstLoaded)
       }
-      /** Wartet, bis `bedingung` gilt — erst abonnieren, dann pruefen. */
-      const bis = async (observable: { subscribe(cb: () => void): () => void }, bedingung: () => boolean) => {
-        await new Promise<void>((resolve) => {
-          let fertig = false
-          const stop = observable.subscribe(() => {
-            if (fertig || !bedingung()) return
-            fertig = true
-            stop()
-            resolve()
-          })
-          if (bedingung()) {
-            fertig = true
-            stop()
-            resolve()
-          }
+      /**
+       * Beobachtet ein Observable VOR einer Aenderung: zaehlt die Meldungen
+       * und wartet, bis nach einer Meldung `bedingung` gilt. Das Abo ist
+       * auch dann sicher, wenn `subscribe` synchron zurueckruft.
+       */
+      const beobachte = (observable: { subscribe(cb: () => void): () => void }) => {
+        let meldungen = 0
+        const warten: Array<() => void> = []
+        let stop: (() => void) | undefined
+        let beendet = false
+        stop = observable.subscribe(() => {
+          meldungen += 1
+          for (const pruefe of [...warten]) pruefe()
         })
+        if (beendet) stop()
+        return {
+          meldungen: () => meldungen,
+          /** Wartet auf eine Meldung nach `seit` (Zaehlerstand), nach der `bedingung` gilt. */
+          bisGemeldet: (bedingung: () => boolean, seit = 0) => new Promise<void>((resolve) => {
+            const pruefe = () => {
+              if (meldungen <= seit || !bedingung()) return
+              warten.splice(warten.indexOf(pruefe), 1)
+              resolve()
+            }
+            warten.push(pruefe)
+            pruefe()
+          }),
+          ende: () => {
+            beendet = true
+            stop?.()
+          },
+        }
+      }
+      /** Wartet, bis `bedingung` gilt — ohne Meldungen zu verlangen (fuer den Ausgangsstand). */
+      const bis = async (observable: { subscribe(cb: () => void): () => void }, bedingung: () => boolean) => {
+        if (bedingung()) return
+        const b = beobachte(observable)
+        try {
+          await b.bisGemeldet(bedingung, -1)
+        } finally {
+          b.ende()
+        }
       }
 
       it("observe: current is the same reference when read twice", async () => {
@@ -810,22 +837,28 @@ export function describeDataInterfaceContract(name: string, harness: ContractHar
         })
       })
 
-      it("after a change, observe delivers a new list", async () => {
-        if (harness.observesLive === false) return
+      it.skipIf(harness.notifiesWrites === false)("after a change, observe reports it and delivers a new list (skipped when the harness has no write notifications)", async () => {
         await withConnector(async ({ connector, currentUserId }) => {
           if (!isWritable(connector)) return
           const type = unique("ct-change")
           const observable = connector.observe({ type })
           await bis(observable, () => observable.loaded !== false)
           const vorher = observable.current
-          const created = await connector.createItem({ type, createdBy: currentUserId, data: { title: "a" } })
-          await bis(observable, () => observable.current.some(({ id }) => id === created.id))
-          expect(observable.current).not.toBe(vorher)
+          // Vor dem Schreiben abonnieren: Die Aenderung MUSS gemeldet werden.
+          const b = beobachte(observable)
+          try {
+            const seit = b.meldungen()
+            const created = await connector.createItem({ type, createdBy: currentUserId, data: { title: "a" } })
+            await b.bisGemeldet(() => observable.current.some(({ id }) => id === created.id), seit)
+            expect(b.meldungen()).toBeGreaterThan(seit)
+            expect(observable.current).not.toBe(vorher)
+          } finally {
+            b.ende()
+          }
         })
       })
 
-      it("updating an item replaces it: a new item object and a new list, the old ones unchanged", async () => {
-        if (harness.observesLive === false) return
+      it.skipIf(harness.notifiesWrites === false)("updating an item replaces it: reported, a new item object and a new list, the old ones unchanged (skipped when the harness has no write notifications)", async () => {
         await withConnector(async ({ connector, currentUserId }) => {
           if (!isWritable(connector)) return
           const type = unique("ct-update")
@@ -839,9 +872,19 @@ export function describeDataInterfaceContract(name: string, harness: ContractHar
           const altesItem = alteListe.find(({ id }) => id === created.id)!
           const altesEinzel = einzeln.current!
 
-          await connector.updateItem(created.id, { data: { title: "neu" } })
-          await bis(liste, () => titel(liste.current.find(({ id }) => id === created.id)) === "neu")
-          await bis(einzeln, () => titel(einzeln.current) === "neu")
+          // Vor dem Schreiben abonnieren: Die Aenderung MUSS gemeldet werden.
+          const bListe = beobachte(liste)
+          const bEinzeln = beobachte(einzeln)
+          try {
+            const seitListe = bListe.meldungen()
+            const seitEinzeln = bEinzeln.meldungen()
+            await connector.updateItem(created.id, { data: { title: "neu" } })
+            await bListe.bisGemeldet(() => titel(liste.current.find(({ id }) => id === created.id)) === "neu", seitListe)
+            await bEinzeln.bisGemeldet(() => titel(einzeln.current) === "neu", seitEinzeln)
+          } finally {
+            bListe.ende()
+            bEinzeln.ende()
+          }
 
           expect(liste.current).not.toBe(alteListe)
           expect(liste.current.find(({ id }) => id === created.id)).not.toBe(altesItem)
@@ -853,26 +896,24 @@ export function describeDataInterfaceContract(name: string, harness: ContractHar
       })
 
       it("a pure loaded change is reported (where an observable starts unloaded)", async () => {
-        if (harness.observesLive === false) return
         await withConnector(async ({ connector }) => {
           const observable = connector.observe({ type: unique("ct-loaded") })
           if (observable.loaded !== false) return
-          let gemeldet = false
-          await new Promise<void>((resolve) => {
-            const stop = observable.subscribe(() => {
-              if (observable.loaded === false) return
-              gemeldet = true
-              stop()
-              resolve()
-            })
-            if (observable.loaded !== false) {
-              // Zwischen Lesen und Abo geladen: keine Meldung mehr zu erwarten.
-              gemeldet = true
-              stop()
-              resolve()
-            }
-          })
-          expect(gemeldet).toBe(true)
+          // Sofort abonnieren; wird `loaded` wahr, MUSS eine Meldung kommen.
+          const b = beobachte(observable)
+          // Zwischen Lesen und Abo schon geladen: dann ist keine Meldung mehr
+          // zu erwarten, der Fall laesst sich hier nicht pruefen.
+          if (observable.loaded !== false) {
+            b.ende()
+            return
+          }
+          try {
+            const seit = b.meldungen()
+            await b.bisGemeldet(() => observable.loaded !== false, seit)
+            expect(b.meldungen()).toBeGreaterThan(seit)
+          } finally {
+            b.ende()
+          }
         })
       })
     })
