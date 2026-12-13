@@ -63,7 +63,8 @@ export interface ContractHarness {
    * Plant items with a GIVEN `createdAt` directly in the store, bypassing
    * the ingress — how stored or synced data reaches a connector. Needed for
    * the shared order profile (reaktivitaet.md §8): equal instants, zone
-   * spellings, second 60. A harness that cannot do this must say so.
+   * spellings, second 60. Without it the case is reported as skipped (with
+   * `cannotSeedStampedItems` as the reason, if given).
    */
   seedStampedItems?(context: ContractContext, items: Item[]): Promise<void>
   /** Reason this harness cannot plant stamped items — documents the gap. */
@@ -249,12 +250,16 @@ export function describeDataInterfaceContract(name: string, harness: ContractHar
         })
       })
 
-      it("related items follow the shared order profile: equal instants by id, zone spellings, second 60 last (reaktivitaet §8)", async () => {
-        if (harness.cannotSeedStampedItems) return
+      // Optional for harnesses: one written before seedStampedItems existed keeps
+      // running; the case then shows as skipped, with the reason in its name.
+      const profileCase = "related items follow the shared order profile: equal instants by id, zone spellings, second 60 last (reaktivitaet §8)"
+      const profileSkip = harness.seedStampedItems
+        ? null
+        : harness.cannotSeedStampedItems ?? "harness has no seedStampedItems"
+      ;(profileSkip === null ? it : it.skip)(profileSkip === null ? profileCase : `${profileCase} — skipped: ${profileSkip}`, async () => {
         await withConnector(async (context) => {
           const { connector, currentUserId } = context
           if (!hasRelations(connector)) return
-          expect(harness.seedStampedItems, "Harness braucht seedStampedItems oder cannotSeedStampedItems").toBeDefined()
           const p = unique("ct-profile")
           const id = (name: string) => `${p}-${name}`
           const stamped = (name: string, createdAt: string, relations?: Item["relations"]): Item =>
@@ -268,10 +273,13 @@ export function describeDataInterfaceContract(name: string, harness: ContractHar
             stamped("nano", "2026-01-02T00:00:00.000000001Z", toRoot),
             stamped("leap", "2016-12-31T23:59:60Z", toRoot), // not an instant in this profile: last
             stamped("old", "2026-01-01T00:00:00Z", toRoot),
+            // Valid and older than the 2016 leap second: only "unreadable counts as
+            // oldest" puts "leap" behind it — a reading that accepts second 60 would not.
+            stamped("older", "2015-06-30T12:00:00Z", toRoot),
           ])
           const ids = (items: Item[]) => items.map((item) => item.id)
           const all = await connector.getRelatedItems(id("root"), p, { direction: "both" })
-          expect(ids(all)).toEqual(["nano", "a", "z", "old", "leap"].map(id))
+          expect(ids(all)).toEqual(["nano", "a", "z", "old", "older", "leap"].map(id))
           const window = await connector.getRelatedItems(id("root"), p, { direction: "both", limit: 2, offset: 1 })
           expect(ids(window)).toEqual(["a", "z"].map(id))
         })
