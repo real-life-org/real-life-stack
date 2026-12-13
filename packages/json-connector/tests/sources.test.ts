@@ -448,6 +448,61 @@ describe("collisions", () => {
     expect(picture(c).items).toEqual(["b:b1", "b:x"])
   })
 
+  it("an unchanged shown item keeps its object after a different document waited (review #664, round 3)", async () => {
+    const c = await loadedAB(["a"], ["x"])
+    const before = (await c.getItem("a"))!
+    const calls: unknown[] = []
+    c.observeItem("a").subscribe((v) => calls.push(v))
+    c.observe({}).subscribe((v) => calls.push(v))
+    let done = c.refresh("a")
+    http.reply(url("a"), json({ format: "rls-items/1", items: [item("a", { v: 2 }), item("x")] }))
+    await done
+    done = c.refresh("a")
+    http.reply(url("a"), json(doc(["a"])))
+    await done
+    await settle()
+    expect(await c.getItem("a")).toBe(before)
+    expect(calls).toEqual([])
+  })
+
+  it("an item that moves up with its waiting document keeps the object it already showed", async () => {
+    const c = await loadedAB(["a"], ["x"])
+    const before = (await c.getItem("a"))!
+    const calls: unknown[] = []
+    c.observeItem("a").subscribe((v) => calls.push(v))
+    let done = c.refresh("a")
+    http.reply(url("a"), json(doc(["a", "x"])))
+    await done
+    done = c.refresh("b")
+    http.reply(url("b"), json(doc([])))
+    await done
+    await settle()
+    expect((await c.getItems()).map((i) => `${i._source}:${i.id}`)).toEqual(["a:a", "a:x"])
+    expect(await c.getItem("a")).toBe(before)
+    expect(calls).toEqual([])
+  })
+
+  it("an unchanged user keeps its object, also after a different document waited", async () => {
+    const lab = { id: "lab", displayName: "RealLife Lab" }
+    const c = connect([{ id: "a" }, { id: "b" }])
+    await c.init()
+    http.reply(url("a"), json(doc(["a"], [lab])))
+    http.reply(url("b"), json(doc(["x"])))
+    await settle()
+    const before = await c.getUser("lab")
+    let done = c.refresh("a")
+    http.reply(url("a"), json(doc(["a"], [lab])))
+    await done
+    expect(await c.getUser("lab")).toBe(before)
+    done = c.refresh("a")
+    http.reply(url("a"), json(doc(["a", "x"], [{ id: "lab", displayName: "Other" }])))
+    await done
+    done = c.refresh("a")
+    http.reply(url("a"), json(doc(["a"], [lab])))
+    await done
+    expect(await c.getUser("lab")).toBe(before)
+  })
+
   it("the same user in two sources is fine; with different content it is a collision", async () => {
     const lab = { id: "lab", displayName: "RealLife Lab" }
     const c = connect([{ id: "a" }, { id: "b" }])

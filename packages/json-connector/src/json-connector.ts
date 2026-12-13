@@ -413,22 +413,35 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     return "done"
   }
 
-  /** Freezes the items of a document; an item with unchanged content keeps its object. */
+  /**
+   * Freezes the items and users of a document. One with unchanged content
+   * keeps its object: compared first with what the source shows, then with
+   * its waiting document and its first answer.
+   */
   #prepare(source: Runtime, document: Checked): Prepared {
-    const known = new Map<string, { key: string | undefined; item: Item }>()
-    for (const other of [source.first, source.shown, source.waiting]) {
-      if (!other) continue
-      for (const item of other.items) known.set(item.id, { key: other.keys.get(item.id), item })
-    }
+    const earlier = [source.shown, source.waiting, source.first]
+      .filter((p): p is Prepared => p !== null)
+      .map((p) => ({ p, items: new Map(p.items.map((i) => [i.id, i])), users: new Map(p.users.map((u) => [u.id, u])) }))
     const items = document.checked.items.map((item) => {
-      const old = known.get(item.id)
-      if (old && old.key === document.keys.get(item.id)) return old.item
+      const key = document.keys.get(item.id)
+      for (const other of earlier) {
+        const same = other.p.keys.get(item.id) === key ? other.items.get(item.id) : undefined
+        if (same) return same
+      }
       const frozen = deepFreeze(canonicalItem({ ...item, _source: source.id }))
       // The check accepted createdAt, so it has an instant.
       this.#instants.set(frozen, dateTimeInstant(frozen.createdAt) ?? EPOCH)
       return frozen
     })
-    return { ...document, items, users: document.checked.users.map((user) => deepFreeze({ ...user })) }
+    const users = document.checked.users.map((user) => {
+      const key = document.userKeys.get(user.id)
+      for (const other of earlier) {
+        const same = other.p.userKeys.get(user.id) === key ? other.users.get(user.id) : undefined
+        if (same) return same
+      }
+      return deepFreeze({ ...user })
+    })
+    return { ...document, items, users }
   }
 
   /**
