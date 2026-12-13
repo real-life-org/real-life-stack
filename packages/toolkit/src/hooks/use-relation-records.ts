@@ -1,28 +1,13 @@
-import { startTransition, useEffect, useMemo, useReducer } from "react"
+import { useMemo } from "react"
 import type {
-  Observable,
   RelationRecord,
   RelationRecordFilter,
 } from "@real-life/data-interface"
 import { hasRelationRecords } from "@real-life/data-interface"
 import { useConnector } from "./connector-context"
+import { useObservableSnapshot } from "./use-observable-snapshot"
 
 const EMPTY_RECORDS: RelationRecord[] = []
-
-function useObservableSnapshot<T>(observable: Observable<T> | null, empty: T) {
-  const [, rerender] = useReducer((value: number) => value + 1, 0)
-
-  useEffect(() => {
-    if (!observable) return
-    rerender()
-    return observable.subscribe(() => startTransition(rerender))
-  }, [observable])
-
-  return {
-    data: observable?.current ?? empty,
-    isLoading: observable?.loaded === false,
-  }
-}
 
 /**
  * Which signed relation records match?

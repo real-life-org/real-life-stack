@@ -16,7 +16,7 @@
  * vitest is a peer of the consuming test runner, never a runtime dependency.
  */
 import { describe, expect, it } from "vitest"
-import type { DataInterface, Item, RelationRecord } from "../index.js"
+import type { DataInterface, Item, Observable, RelationRecord } from "../index.js"
 import {
   deriveRelationRecordId,
   hasClaimVerification,
@@ -91,6 +91,14 @@ export interface ContractHarness {
    * connector-eigenen Test.
    */
   observesGroupScopeLive?: boolean
+  /**
+   * `false`, wenn der Harness Schreibvorgänge nicht meldet (WoT-Light-Harness:
+   * `notifyAllObservers` leert dort nur den Cache, die Replikations-Laufzeit
+   * fehlt). Die Fälle, die auf eine Meldung nach einem Schreiben warten,
+   * werden dann als übersprungen ausgewiesen; sie stehen im connector-eigenen
+   * Test. Der `loaded`-Fall läuft trotzdem.
+   */
+  notifiesWrites?: boolean
 }
 
 let uniqueCounter = 0
@@ -816,5 +824,234 @@ export function describeDataInterfaceContract(name: string, harness: ContractHar
         })
       })
     })
+
+    // Spec 02, Observable, Regel 7: `current` ist zwischen zwei Aenderungen
+    // dieselbe Referenz; ein veroeffentlichter Wert ist unveraenderlich, eine
+    // Aenderung ersetzt Liste und geaendertes Item; Aenderungen von Wert und
+    // `loaded` werden gemeldet (gebuendelt erlaubt). Keine Zeitannahmen: wo
+    // eine Aenderung asynchron ankommt, wartet der Fall auf die Meldung.
+    describe("observable reference stability", () => {
+      const zweimal = <T,>(observable: { current: T; loaded?: boolean }) => {
+        const first = observable.current
+        const firstLoaded = observable.loaded
+        expect(observable.current).toBe(first)
+        expect(observable.loaded).toBe(firstLoaded)
+      }
+      it("observe: current is the same reference when read twice", async () => {
+        await withConnector(async ({ connector }) => {
+          zweimal(connector.observe({}))
+          zweimal(connector.observe({ type: unique("ct-stable") }))
+        })
+      })
+
+      it("observeItem: current is the same reference when read twice", async () => {
+        await withConnector(async ({ connector, currentUserId }) => {
+          const id = isWritable(connector)
+            ? (await connector.createItem({ type: unique("ct-stable-item"), createdBy: currentUserId, data: {} })).id
+            : unique("ct-missing")
+          zweimal(connector.observeItem(id))
+        })
+      })
+
+      it("observeRelatedItems: current is the same reference when read twice", async () => {
+        await withConnector(async ({ connector }) => {
+          if (!hasRelations(connector)) return
+          zweimal(connector.observeRelatedItems(unique("ct-related"), "commentOn", { direction: "to" }))
+        })
+      })
+
+      it("observeRelationRecords and observeRelationNeighbors: current is the same reference when read twice", async () => {
+        await withConnector(async ({ connector, currentUserId }) => {
+          if (!hasRelationRecords(connector)) return
+          if (hasRelationRecordWriter(connector) && isWritable(connector)) {
+            // Ein gueltiges Ziel aus dem Bestand des Connectors, kein erfundenes.
+            const target = await connector.createItem({ type: "statement", createdBy: currentUserId, data: { text: "ct" } })
+            await connector.createRelationRecord({ predicate: "votesOn", from: `global:${currentUserId}`, to: `item:${target.id}`, fields: { value: "green" } })
+          }
+          zweimal(connector.observeRelationRecords())
+          zweimal(connector.observeRelationRecords({ predicate: "votesOn" }))
+          zweimal(connector.observeRelationNeighbors(`global:${currentUserId}`))
+        })
+      })
+
+      it.skipIf(harness.notifiesWrites === false)("after a change, observe reports it and delivers a new list (skipped when the harness has no write notifications)", async () => {
+        await withConnector(async ({ connector, currentUserId }) => {
+          if (!isWritable(connector)) return
+          const type = unique("ct-change")
+          const observable = connector.observe({ type })
+          await bis(observable, (stand) => stand.loaded)
+          await expectCreateReported(observable, () => connector.createItem({ type, createdBy: currentUserId, data: { title: "a" } }))
+        })
+      })
+
+      it.skipIf(harness.notifiesWrites === false)("updating an item replaces it: reported, a new item object and a new list, the old ones unchanged (skipped when the harness has no write notifications)", async () => {
+        await withConnector(async ({ connector, currentUserId }) => {
+          if (!isWritable(connector)) return
+          const type = unique("ct-update")
+          const created = await connector.createItem({ type, createdBy: currentUserId, data: { title: "alt" } })
+          const liste = connector.observe({ type })
+          const einzeln = connector.observeItem(created.id)
+          await expectUpdateReplaces(liste, einzeln, created.id, "alt", "neu", async () => {
+            await connector.updateItem(created.id, { data: { title: "neu" } })
+          })
+        })
+      })
+
+      // Ein Observable, das ungeladen startet, MUSS den Abschluss des ersten
+      // Lesens melden — auch bei leerem Ergebnis. Ob es zu FRUEH „geladen“
+      // meldet, laesst sich ohne Kontrolle ueber den Lesezeitpunkt nicht von
+      // aussen pruefen; das gehoert in die connector-eigenen Tests.
+      const ladeMeldung = async (observable: Observable<unknown>) => {
+        if (observable.loaded !== false) return
+        // Sofort abonnieren; wird `loaded` wahr, MUSS eine Meldung es tragen.
+        const b = beobachte(observable, () => null)
+        // Zwischen Lesen und Abo schon geladen: dann ist keine Meldung mehr
+        // zu erwarten, der Fall laesst sich hier nicht pruefen.
+        if (observable.loaded !== false && b.meldungen() === 0) {
+          b.ende()
+          return
+        }
+        try {
+          await b.bisGemeldet((stand) => stand.loaded)
+        } finally {
+          b.ende()
+        }
+      }
+
+      it("a pure loaded change is reported (where an observable starts unloaded)", async () => {
+        await withConnector(async ({ connector }) => {
+          await ladeMeldung(connector.observe({ type: unique("ct-loaded") }))
+        })
+      })
+
+      it("observeRelatedItems: the end of the first read is reported, also when empty (where it starts unloaded)", async () => {
+        await withConnector(async ({ connector }) => {
+          if (!hasRelations(connector)) return
+          await ladeMeldung(connector.observeRelatedItems(unique("ct-related-loaded"), "commentOn", { direction: "to" }))
+        })
+      })
+    })
   })
+}
+
+// ---------------------------------------------------------------------------
+// Meldungsnachweis fuer Regel 7 (Spec 02, Observable). Ausserhalb der Suite,
+// damit er sich auch gegen ein einzelnes (absichtlich falsches) Observable
+// pruefen laesst.
+
+type Beobachtbar<T> = { current: T; loaded?: boolean; subscribe(cb: () => void): () => void }
+type Stand<T, K> = { value: T; loaded: boolean; kopie: K }
+
+/**
+ * Beobachtet ein Observable VOR einer Aenderung und haelt in jedem Rueckruf
+ * den gemeldeten Stand fest: die Referenz (fuer Identitaetspruefungen) UND
+ * eine Kopie der gepruften Inhalte als Werte, gezogen im Rueckruf selbst.
+ * Gewartet wird auf eine Meldung, deren KOPIE die Bedingung erfuellt — was
+ * die Quelle nach der Meldung still aendert, zaehlt nicht. Sicher auch, wenn
+ * `subscribe` synchron zurueckruft.
+ */
+function beobachte<T, K>(observable: Beobachtbar<T>, kopiere: (value: T) => K) {
+  const staende: Array<Stand<T, K>> = []
+  const warten: Array<() => void> = []
+  let stop: (() => void) | undefined = undefined
+  stop = observable.subscribe(() => {
+    const value = observable.current
+    staende.push({ value, loaded: observable.loaded !== false, kopie: kopiere(value) })
+    for (const pruefe of [...warten]) pruefe()
+  })
+  return {
+    meldungen: () => staende.length,
+    /** Wartet auf eine Meldung NACH `seit` (Anzahl), deren gemeldeter Stand `bedingung` erfuellt. */
+    bisGemeldet: (bedingung: (stand: Stand<T, K>) => boolean, seit = 0) => new Promise<Stand<T, K>>((resolve) => {
+      const pruefe = () => {
+        const treffer = staende.slice(seit).find(bedingung)
+        if (!treffer) return
+        warten.splice(warten.indexOf(pruefe), 1)
+        resolve(treffer)
+      }
+      warten.push(pruefe)
+      pruefe()
+    }),
+    ende: () => {
+      stop?.()
+    },
+  }
+}
+
+/** Wartet auf einen Ausgangsstand: gilt er schon, sofort; sonst auf eine Meldung mit ihm. */
+async function bis<T, K = null>(observable: Beobachtbar<T>, bedingung: (stand: Stand<T, K>) => boolean, kopiere: (value: T) => K = () => null as K) {
+  const b = beobachte(observable, kopiere)
+  try {
+    const value = observable.current
+    if (bedingung({ value, loaded: observable.loaded !== false, kopie: kopiere(value) })) return
+    await b.bisGemeldet(bedingung)
+  } finally {
+    b.ende()
+  }
+}
+
+const titelVon = (item: Item | null | undefined) => (item?.data as { title?: string } | undefined)?.title
+type ListenKopie = Array<{ id: string; title: string | undefined }>
+/** Ids und Titel einer Liste als Werte, im Moment der Meldung. */
+const listenKopie = (items: Item[]): ListenKopie => items.map((item) => ({ id: item.id, title: titelVon(item) }))
+
+/**
+ * Regel 7, Anlegen: Abonniert VOR dem Schreiben; eine MELDUNG muss das
+ * angelegte Item tragen (gemessen an der im Rueckruf gezogenen Kopie), und
+ * die gemeldete Liste ist eine neue.
+ */
+export async function expectCreateReported(observable: Beobachtbar<Item[]>, create: () => Promise<Item>): Promise<void> {
+  const vorher = observable.current
+  const b = beobachte(observable, listenKopie)
+  try {
+    const seit = b.meldungen()
+    const created = await create()
+    const gemeldet = await b.bisGemeldet((stand) => stand.kopie.some(({ id }) => id === created.id), seit)
+    expect(gemeldet.value).not.toBe(vorher)
+    expect(observable.current).not.toBe(vorher)
+  } finally {
+    b.ende()
+  }
+}
+
+/**
+ * Regel 7, Aktualisieren: Eine MELDUNG der Liste und eine des Einzelitems
+ * muessen den neuen Titel tragen (Kopie im Rueckruf); Liste und Item sind
+ * neue Objekte; die alte Liste, das alte Item und der alte Einzelwert zeigen
+ * danach weiter den alten Titel (veroeffentlichte Werte sind unveraenderlich).
+ */
+export async function expectUpdateReplaces(
+  liste: Beobachtbar<Item[]>,
+  einzeln: Beobachtbar<Item | null>,
+  itemId: string,
+  alt: string,
+  neu: string,
+  update: () => Promise<void>,
+): Promise<void> {
+  const inListe = (kopie: ListenKopie) => kopie.find(({ id }) => id === itemId)?.title
+  await bis<Item[], ListenKopie>(liste, (stand) => inListe(stand.kopie) === alt, listenKopie)
+  await bis<Item | null, { title: string | undefined }>(einzeln, (stand) => stand.kopie.title === alt, (item) => ({ title: titelVon(item) }))
+  const alteListe = liste.current
+  const altesItem = alteListe.find(({ id }) => id === itemId)!
+  const altesEinzel = einzeln.current!
+
+  const bListe = beobachte(liste, listenKopie)
+  const bEinzeln = beobachte(einzeln, (item) => ({ title: titelVon(item) }))
+  try {
+    const seitListe = bListe.meldungen()
+    const seitEinzeln = bEinzeln.meldungen()
+    await update()
+    const neueListe = await bListe.bisGemeldet((stand) => inListe(stand.kopie) === neu, seitListe)
+    const neuesEinzel = await bEinzeln.bisGemeldet((stand) => stand.kopie.title === neu, seitEinzeln)
+    expect(neueListe.value).not.toBe(alteListe)
+    expect(neueListe.value.find(({ id }) => id === itemId)).not.toBe(altesItem)
+    expect(neuesEinzel.value).not.toBe(altesEinzel)
+  } finally {
+    bListe.ende()
+    bEinzeln.ende()
+  }
+
+  expect(titelVon(alteListe.find(({ id }) => id === itemId))).toBe(alt)
+  expect(titelVon(altesItem)).toBe(alt)
+  expect(titelVon(altesEinzel)).toBe(alt)
 }

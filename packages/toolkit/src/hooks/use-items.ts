@@ -100,10 +100,11 @@ export function useItem(id: string) {
   }, [observable])
 
   // `loaded` distinguishes "still loading" from "loaded, but null" (item not
-  // found); fall back to the null check for sources without the flag.
+  // found). A source without the flag counts as loaded (spec 02, Observable,
+  // rule 3) — `null` there means the item is missing, not that it loads.
   return {
     data: observable.current,
-    isLoading: observable.loaded === false || (observable.loaded === undefined && observable.current === null),
+    isLoading: observable.loaded === false,
   }
 }
 
