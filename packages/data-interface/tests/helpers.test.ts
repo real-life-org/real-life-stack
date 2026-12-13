@@ -487,6 +487,26 @@ describe("instantOf / compareInstants", () => {
     expect(compareInstants(instantOf("2026-01-02T00:00:00.5Z")!, instantOf("2026-01-02T00:00:00.500000z")!)).toBe(0)
   })
 
+  it("has no leap seconds: second 60 is unreadable, with or without a fraction, at midnight and at noon", () => {
+    for (const value of ["2016-12-31T23:59:60Z", "2016-12-31T23:59:60.5Z", "2026-01-02T12:34:60Z", "2026-01-02T12:34:60.25+02:00"]) {
+      expect(instantOf(value)).toBeNull()
+    }
+    expect(instantOf("2016-12-31T23:59:59.999Z")).not.toBeNull()
+  })
+
+  it("reads and compares a very long fraction in linear time", () => {
+    const long = (last: string) => `2026-01-02T00:00:00.${"0".repeat(200_000)}${last}${"0".repeat(200_000)}Z`
+    const started = performance.now()
+    const one = instantOf(long("1"))!
+    const two = instantOf(long("2"))!
+    expect(compareInstants(one, two)).toBeLessThan(0)
+    expect(compareInstants(two, one)).toBeGreaterThan(0)
+    expect(compareInstants(one, instantOf(long("1"))!)).toBe(0)
+    expect(one.fraction).toHaveLength(200_001)
+    // Quadratic trimming or padding takes many seconds here; linear work takes milliseconds.
+    expect(performance.now() - started).toBeLessThan(1_000)
+  }, 60_000)
+
   it("is null for anything that is not an RFC 3339 date-time", () => {
     for (const value of ["", "2026-01-02", "2026-02-30T00:00:00Z", "2026-01-02T24:00:00Z", "2026-01-02T00:00:00", "nonsense", 42]) {
       expect(instantOf(value)).toBeNull()
