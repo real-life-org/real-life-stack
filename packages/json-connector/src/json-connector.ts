@@ -287,6 +287,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     }
     if (response.status !== 200) {
       void response.body?.cancel().catch(() => {})
+      // i18n-exempt: technical detail for developers; an app words the error by its kind
       return { kind: "error", error: { kind: "http", message: `HTTP status ${response.status}`, httpStatus: response.status } }
     }
     const body = await readBody(response, this.#maxBytes)
