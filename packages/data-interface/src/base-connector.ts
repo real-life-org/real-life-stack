@@ -509,15 +509,27 @@ export abstract class BaseConnector implements FullConnector {
       for (const group of list) shares[group.id] = "accepted"
       return shares
     }
+    // `current` ist zwischen zwei Aenderungen dieselbe Referenz (Spec 02,
+    // Observable): neu berechnet nur, wenn die Gruppenliste eine andere ist.
+    let source: Group[] | null = null
+    let shares: Record<string, ProfileShareStatus> = {}
+    const current = () => {
+      const list = groups.current
+      if (list !== source) {
+        source = list
+        shares = project(list)
+      }
+      return shares
+    }
     return {
       get current() {
-        return project(groups.current)
+        return current()
       },
       get loaded() {
         return groups.loaded
       },
       subscribe(callback: (value: Record<string, ProfileShareStatus>) => void): Unsubscribe {
-        return groups.subscribe((list) => callback(project(list)))
+        return groups.subscribe(() => callback(current()))
       },
     }
   }

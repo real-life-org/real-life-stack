@@ -26,6 +26,7 @@ import {
   hasRelationRecords,
   hasRelationRecordWriter,
   hasItemClaimVerification,
+  hasRelations,
   isWritable,
 } from "../index.js"
 
@@ -731,6 +732,52 @@ export function describeDataInterfaceContract(name: string, harness: ContractHar
           await expect(connector.updateRelationRecord(foreignId, { fields: { value: "green" } })).rejects.toThrow(/authorized/i)
           await expect(connector.deleteRelationRecord(foreignId)).rejects.toThrow(/authorized/i)
           expect(await connector.getItem(foreignId)).not.toBeNull()
+        })
+      })
+    })
+
+    // Spec 02, Observable: `current` ist zwischen zwei Aenderungen dieselbe
+    // Referenz. Zweimal lesen ohne Aenderung dazwischen — keine Zeitannahme.
+    describe("observable reference stability", () => {
+      const zweimal = <T,>(observable: { current: T; loaded?: boolean }) => {
+        const first = observable.current
+        const firstLoaded = observable.loaded
+        expect(observable.current).toBe(first)
+        expect(observable.loaded).toBe(firstLoaded)
+      }
+
+      it("observe: current is the same reference when read twice", async () => {
+        await withConnector(async ({ connector }) => {
+          zweimal(connector.observe({}))
+          zweimal(connector.observe({ type: unique("ct-stable") }))
+        })
+      })
+
+      it("observeItem: current is the same reference when read twice", async () => {
+        await withConnector(async ({ connector, currentUserId }) => {
+          const id = isWritable(connector)
+            ? (await connector.createItem({ type: unique("ct-stable-item"), createdBy: currentUserId, data: {} })).id
+            : unique("ct-missing")
+          zweimal(connector.observeItem(id))
+        })
+      })
+
+      it("observeRelatedItems: current is the same reference when read twice", async () => {
+        await withConnector(async ({ connector }) => {
+          if (!hasRelations(connector)) return
+          zweimal(connector.observeRelatedItems(unique("ct-related"), "commentOn", { direction: "to" }))
+        })
+      })
+
+      it("observeRelationRecords and observeRelationNeighbors: current is the same reference when read twice", async () => {
+        await withConnector(async ({ connector, currentUserId }) => {
+          if (!hasRelationRecords(connector)) return
+          if (hasRelationRecordWriter(connector) && isWritable(connector)) {
+            await connector.createRelationRecord({ predicate: "votesOn", from: `global:${currentUserId}`, to: `item:${unique("ct-stable-stmt")}`, fields: { value: "green" } })
+          }
+          zweimal(connector.observeRelationRecords())
+          zweimal(connector.observeRelationRecords({ predicate: "votesOn" }))
+          zweimal(connector.observeRelationNeighbors(`global:${currentUserId}`))
         })
       })
     })

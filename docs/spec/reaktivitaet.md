@@ -20,7 +20,7 @@
 ├─────────────────────────────────────────────────────────┤
 │  Hooks              React State                          │
 │  (useItems, useItem, useComments, useGroups)             │
-│  → useState + useEffect + subscribe                      │
+│  → Wert + loaded frisch lesen (useObservableSnapshot)    │
 ├─────────────────────────────────────────────────────────┤
 │  UI-Flächen         Reine Darstellung                    │
 │  (Feed, Kanban, Kalender, Karte)                         │
@@ -75,25 +75,24 @@ obs.destroy()                              // Alle Subscriber entfernen (in disp
 ### Im Hook: Subscribe
 
 ```typescript
-function useItems(filter?: ItemFilter) {
+function useComments(itemId: string) {
   const connector = useConnector()
-  const observable = useMemo(() => connector.observe(filter ?? {}), [connector, filterKey])
-  const [data, setData] = useState<Item[]>(observable.current)
-
-  useEffect(() => {
-    setData(observable.current)
-    return observable.subscribe(setData)
-  }, [observable])
-
-  return { data }
+  const observable = useMemo(
+    () => (hasRelations(connector) ? connector.observeRelatedItems(itemId, "commentOn", { direction: "to" }) : null),
+    [connector, itemId],
+  )
+  // Wert und `loaded` aus demselben Observable; ohne Quelle leer und nicht ladend:
+  const { data, isLoading } = useObservableSnapshot(observable, NO_ITEMS)
+  return { data, isLoading }
 }
 ```
 
 ### Regeln
 
 - `observe(filter)` gibt eine **stabile Referenz** zurück (gecached per `JSON.stringify(filter)`)
+- `current` ist zwischen zwei Änderungen dieselbe Referenz, und jede Änderung des Werts oder von `loaded` wird gemeldet ([02 → Observable, Regel 7](02-data-interface.md#observable))
 - Der Connector ruft `notifyAllObservers()` bei **jeder** Mutation (create, update, delete)
-- Hooks nutzen `useState` + `useEffect` mit `subscribe` — **NICHT** `useSyncExternalStore`
+- Hooks lesen Wert und `loaded` bei jedem Render aus dem aktiven Observable und kopieren den Wert nicht in eigenen State; der gemeinsame Weg dafür ist `useObservableSnapshot` (`useSyncExternalStore`)
 - Observables werden in `dispose()` via `destroy()` aufgeräumt
 
 ---
@@ -310,9 +309,7 @@ useEffect(() => {
 }, [])
 
 // RICHTIG
-useEffect(() => {
-  return observable.subscribe(setData)
-}, [observable])
+const { data } = useObservableSnapshot(observable, NO_ITEMS)
 ```
 
 ### ❌ Relations in data einbetten
