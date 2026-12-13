@@ -552,13 +552,13 @@
             "docs/spec/08-relation-records.md"
           ],
           "source": "packages/toolkit/src/hooks/use-comments.ts",
-          "line": 238
+          "line": 239
         },
         {
           "name": "useReactions",
           "signature": "itemId",
           "question": "How was reacted, and can I set my reaction?",
-          "answers": "`{data, isLoading, react, canReact}`",
+          "answers": "`{data, isLoading, react, canReact, error}`",
           "without": "empty — `react` no-op",
           "stories": [
             "rls-foundations-hooks--relations"
@@ -567,7 +567,7 @@
             "docs/spec/08-relation-records.md"
           ],
           "source": "packages/toolkit/src/hooks/use-reactions.ts",
-          "line": 49
+          "line": 100
         },
         {
           "name": "useReactionUsers",
@@ -582,7 +582,7 @@
             "docs/spec/08-relation-records.md"
           ],
           "source": "packages/toolkit/src/hooks/use-reactions.ts",
-          "line": 233
+          "line": 315
         },
         {
           "name": "useRelationRecords",
