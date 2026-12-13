@@ -16,7 +16,7 @@ Der Connector implementiert den Kern aus [02-data-interface.md](02-data-interfac
 
 ## Konfiguration
 
-Die Konfiguration MUSS beim Anlegen des Connectors vollständig geprüft werden; was nicht stimmt, wird mit Feld, Wert und Grenze abgelehnt, statt später falsch zu wirken. Unbekannte Felder werden ebenso abgelehnt.
+Die Konfiguration MUSS beim Anlegen des Connectors einmal gelesen, vollständig geprüft und in eigene, eingefrorene Werte kopiert werden; benutzt wird danach nur die Kopie. Was nicht stimmt, wird mit Feld, Wert und Grenze abgelehnt, statt später falsch zu wirken: jede Stelle der Quellenliste (auch eine unbesetzte), unbekannte Felder, Optionen und Quellen, die keine einfachen Objekte sind.
 
 | Feld | Erlaubt |
 |---|---|
@@ -103,4 +103,4 @@ Jeder Versuch endet, was immer dabei geworfen wird; danach gilt er als abgeschlo
 3. Wird ein Observable mit dem ersten Stand zugleich geladen, MUSS ein Beobachter genau einmal benachrichtigt werden.
 4. `observeSourceStatus()` ist von Anfang an geladen: Der Status selbst sagt mit `loading`, dass der erste Versuch noch läuft.
 5. Solange jemand eine Abfrage abonniert, liefert dieselbe Abfrage dasselbe Observable, gleich in welcher Reihenfolge ihre Felder stehen. `limit` und `offset` wirken in `observe` und `getItems` gleich, wie `applyPagination` aus `data-interface` sie anwendet.
-6. `init()` startet die Abfragen und wartet nicht auf das Netz. `getItems`, `getItem`, `getRelatedItems` und `getUser` warten auf das erste Bild, auch wenn sie vor `init()` gerufen werden; ohne `init()` lädt nichts, und `refresh()` vor `init()` lehnt mit einem Fehler ab. `dispose()` löst wartende Aufrufe.
+6. `init()` startet die Abfragen, wartet nicht auf das Netz und lehnt wegen einer Quelle nie ab. Lässt sich die Sichtbarkeit der Seite nicht beobachten, läuft der Takt ohne sie; kein Weg in `init()` lässt einen wartenden Aufruf ohne Ende. `getItems`, `getItem`, `getRelatedItems` und `getUser` warten auf das erste Bild, auch wenn sie vor `init()` gerufen werden; ohne `init()` lädt nichts, und `refresh()` vor `init()` lehnt mit einem Fehler ab. `dispose()` löst wartende Aufrufe.
