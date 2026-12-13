@@ -185,7 +185,9 @@ export function ReactionBar({ itemId, maxVisible = 6, onOpenDetails, className }
         <ReactionPill
           key={r.emoji}
           reaction={r}
-          onReact={handleReact}
+          // Ohne canReact fuehrt die primaere Aktivierung (Tippen, Enter,
+          // Leertaste) auf die Liste der Reagierenden statt ins Leere.
+          onReact={canReact ? handleReact : openDetails}
           onOpenDetails={openDetails}
           reactorNames={namesFor(r)}
         />
