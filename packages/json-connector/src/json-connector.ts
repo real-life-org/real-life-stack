@@ -745,6 +745,8 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
           try {
             subscription.callback(value)
           } catch (error) {
+            // The subscriber may have disposed the connector; after that the app's logger is not called.
+            if (connector.#disposed) return
             try {
               console.error("[json-connector] a subscriber threw", error)
             } catch {

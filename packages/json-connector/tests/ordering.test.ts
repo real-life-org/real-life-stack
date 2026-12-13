@@ -631,6 +631,19 @@ describe("nothing queued for after a publication runs after dispose (review #664
     expect(warnings).toHaveLength(1)
   })
 
+  it("an observer that disposes and then throws does not reach console.error (review #664, round 6)", async () => {
+    const c = connect()
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {})
+    await c.init()
+    c.observe({}).subscribe(() => {
+      void c.dispose()
+      throw new Error("after dispose")
+    })
+    http.reply(URL_A, json(doc(item("x"))))
+    await settle()
+    expect(errors).not.toHaveBeenCalled()
+  })
+
   it("an observer that disposes: no further warning, observer call or request; pending promises settle", async () => {
     const c = connect({ sources: [{ id: "a", url: URL_A }, { id: "b", url: URL_B }] })
     const calls: string[] = []
