@@ -697,6 +697,80 @@ describe("a value that changes and changes back within one notification", () => 
   })
 })
 
+describe("what a subscriber saw belongs to its subscription (review #664, round 7)", () => {
+  // a shows k (type "other"); b's k (type "t", pointing to root) waits, and c's k
+  // (type "other") waits too. In one turn: a drops k, so b's k moves up (B) and
+  // c's collision now names b, which warns; then b drops k and c's k moves up.
+  // The list of type "t" and the relations to root go [] → [k] → [].
+  async function threeSources(onWarn: () => void) {
+    const c = connect({ sources: [{ id: "a", url: URL_A }, { id: "b", url: URL_B }, { id: "c", url: "/data/c.json" }] })
+    await c.init()
+    const k = (source: string, type: string) => ({ ...item("k", source), type, relations: type === "t" ? [{ predicate: "p", target: "item:root" }] : undefined })
+    http.reply(URL_A, json(doc(item("root"), k("a", "other"))))
+    http.reply(URL_B, json(doc(k("b", "t"))))
+    http.reply("/data/c.json", json(doc(k("c", "other"))))
+    await settle()
+    vi.mocked(console.warn).mockImplementation(onWarn)
+    return {
+      c,
+      async turn() {
+        const both = Promise.all([c.refresh("a"), c.refresh("b")])
+        http.reply(URL_A, json(doc(item("root"))))
+        http.reply(URL_B, json(doc()))
+        await both
+        await settle()
+      },
+    }
+  }
+
+  it("Astra's sequence: the first subscriber saw [] and stays silent; the second joined at [k] and learns the return to []", async () => {
+    const first: unknown[] = []
+    const second: unknown[] = []
+    let joined: readonly Item[] | undefined
+    let list!: ReturnType<JsonConnector["observe"]>
+    const { c, turn } = await threeSources(() => {
+      if (joined) return
+      joined = list.current
+      list.subscribe((v) => second.push(v))
+    })
+    list = c.observe({ type: "t" })
+    list.subscribe((v) => first.push(v))
+    const told = list.current
+    expect(told).toEqual([])
+    await turn()
+    expect(joined?.map((i) => i.id)).toEqual(["k"])
+    expect(first).toEqual([])
+    expect(second).toEqual([[]])
+    // The reference stays the one the first subscriber saw: for it nothing changed.
+    expect(list.current).toBe(told)
+    expect(second[0]).toBe(told)
+  })
+
+  it("joining during B: a relation view and a single view tell the joiner what follows", async () => {
+    const relatedCalls: unknown[] = []
+    const itemCalls: (Item | null)[] = []
+    let related!: ReturnType<JsonConnector["observeRelatedItems"]>
+    let single!: ReturnType<JsonConnector["observeItem"]>
+    let joined = false
+    const { c, turn } = await threeSources(() => {
+      if (joined) return
+      joined = true
+      expect(related.current.map((i) => i._source)).toEqual(["b"])
+      expect(single.current?._source).toBe("b")
+      related.subscribe((v) => relatedCalls.push(v))
+      single.subscribe((v) => itemCalls.push(v))
+    })
+    related = c.observeRelatedItems("root", "p", { direction: "to" })
+    single = c.observeItem("k")
+    related.subscribe(() => {})
+    single.subscribe(() => {})
+    await turn()
+    expect(joined).toBe(true)
+    expect(relatedCalls).toEqual([[]])
+    expect(itemCalls.map((i) => i?._source)).toEqual(["c"])
+  })
+})
+
 describe("interval and timeout", () => {
   it("without intervalMs a source loads once and then only on refresh()", async () => {
     const c = connect()
@@ -893,6 +967,9 @@ describe("every order of requests, answers, timeouts and dispose, against the mo
       // A request lives until it is answered, or, with its body held, until the body arrives.
       const live = () => http.requests.filter((r) => !r.signal?.aborted && (!r.answered || held.has(r)))
       let disposed: { show: string; told: number; requests: number } | null = null
+      // Subscribers that join at any point, also between answers whose
+      // notifications are not out yet: each must end at what the model says.
+      const joiners: { last: string }[] = []
       let n = 0
       const expectModel = (where: string) => {
         if (disposed) {
@@ -904,6 +981,7 @@ describe("every order of requests, answers, timeouts and dispose, against the mo
         }
         const expected = `${model.loaded}|${model.items().join(",")}`
         expect(show(), where).toBe(expected)
+        joiners.forEach((joiner, i) => expect(joiner.last, `${where}: joiner ${i}`).toBe(expected))
         expect(told[told.length - 1], `${where}: last notification`).toBe(expected)
         expect(c.observeSourceStatus().current.map((st) => st.state), where).toEqual(model.states())
       }
@@ -917,7 +995,7 @@ describe("every order of requests, answers, timeouts and dispose, against the mo
           disposed = { show: show(), told: told.length, requests: http.requests.length }
           hit("dispose")
         }
-        switch (pick(7)) {
+        switch (pick(8)) {
           case 0:
             void c.refresh(IDS[pick(IDS.length)])
             hit("refresh")
@@ -988,6 +1066,14 @@ describe("every order of requests, answers, timeouts and dispose, against the mo
             expectModel(where)
             break
           }
+          case 7: {
+            if (disposed) break
+            const joiner = { last: show() }
+            all.subscribe((v) => { joiner.last = `${all.loaded}|${v.map((i) => `${i._source}:${i.id}`).join(",")}` })
+            joiners.push(joiner)
+            hit("subscriber joins")
+            break
+          }
         }
         const owned = IDS.map((id) => live().filter((r) => r.url === urlOf(id)).length)
         expect(Math.max(...owned), `${where}: two requests of one source`).toBeLessThanOrEqual(1)
@@ -1000,7 +1086,7 @@ describe("every order of requests, answers, timeouts and dispose, against the mo
     for (const branch of [
       "refresh", "document arrives, body held", "body arrives and counts", "body arrives too late", "fast error",
       "microtasks half-run", "timeout ends requests", "timeout with nothing open", "quiet check", "dispose",
-      "check after dispose", "first picture drawn", "ends with a stale source",
+      "check after dispose", "first picture drawn", "ends with a stale source", "subscriber joins",
     ]) {
       expect(reached.get(branch) ?? 0, branch).toBeGreaterThan(0)
     }

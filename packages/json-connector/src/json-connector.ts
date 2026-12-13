@@ -697,7 +697,10 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     const [active] = this.#shared.get(key) ?? []
     if (active) return active as Observable<T>
     const connector = this
-    const subscriptions = new Set<{ callback: (value: T) => void }>()
+    // What each subscriber saw last belongs to its subscription: when it
+    // joined, the value and loaded that current showed; afterwards what it
+    // was told.
+    const subscriptions = new Set<{ callback: (value: T) => void; seenValue: T; seenLoaded: boolean }>()
     // A list is frozen before it is handed out for the first time: no app
     // code can put a getter on it that would run inside #publish.
     const computeOut = (): T => {
@@ -707,16 +710,19 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     let value = computeOut()
     let loaded = isLoaded()
     let seen = this.#version
-    // What the subscribers were told last (or read before subscribing).
-    let toldValue = value
-    let toldLoaded = loaded
     const update = (): boolean => {
       if (seen === connector.#version) return false
       seen = connector.#version
-      // A value that comes back to what the subscribers were told keeps that
-      // reference: current changes only together with a notification.
+      // A value that comes back to what a subscriber saw keeps that reference:
+      // for that subscriber nothing changed, and current stays what it saw.
       const computed = computeOut()
-      const nextValue = shallowEqual(toldValue, computed) ? toldValue : computed
+      let nextValue = computed
+      for (const subscription of subscriptions) {
+        if (shallowEqual(subscription.seenValue, computed)) {
+          nextValue = subscription.seenValue
+          break
+        }
+      }
       const nextLoaded = isLoaded()
       const valueChanged = !shallowEqual(value, nextValue)
       const changed = valueChanged || nextLoaded !== loaded
@@ -731,13 +737,14 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
       update,
       notify() {
         connector.#assertOutside()
-        if (shallowEqual(toldValue, value) && toldLoaded === loaded) return
-        toldValue = value
-        toldLoaded = loaded
         for (const subscription of [...subscriptions]) {
           // A callback may dispose the connector or remove a later subscriber.
           if (connector.#disposed) return
           if (!subscriptions.has(subscription)) continue
+          // Told exactly when current or loaded differs from what it saw.
+          if (shallowEqual(subscription.seenValue, value) && subscription.seenLoaded === loaded) continue
+          subscription.seenValue = value
+          subscription.seenLoaded = loaded
           try {
             subscription.callback(value)
           } catch (error) {
@@ -766,22 +773,15 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
       },
       subscribe(callback: (value: T) => void): Unsubscribe {
         if (connector.#disposed) return () => {}
-        const subscription = { callback }
+        // The subscriber starts from what current shows at this moment.
+        catchUp()
+        const subscription = { callback, seenValue: value, seenLoaded: loaded }
         subscriptions.add(subscription)
         if (subscriptions.size === 1) {
-          // Becoming active: what the subscriber could have read so far is
-          // what it was told; if the published state moved on since, it is
-          // told about that in the next notification.
-          toldValue = value
-          toldLoaded = loaded
           connector.#live.add(query)
           const handles = connector.#shared.get(key) ?? new Set()
           handles.add(observable as Observable<unknown>)
           connector.#shared.set(key, handles)
-          if (update()) {
-            connector.#pending.add(query)
-            connector.#scheduleNotify()
-          }
         }
         return () => {
           if (!subscriptions.delete(subscription)) return

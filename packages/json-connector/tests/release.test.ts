@@ -65,7 +65,7 @@ describe("observers that unsubscribe are released (changing map boxes)", () => {
     expect(seen).toEqual([2, 1])
   })
 
-  it("a subscription taken after the state moved on is told about the change", async () => {
+  it("a subscriber starts from what current shows when it joins, and is told only what changes after that (review #664, round 7)", async () => {
     const http = new FakeHttp()
     connector = new JsonConnector({ sources: [{ id: "a", url: URL_A }], fetch: http.fetch })
     await connector.init()
@@ -75,8 +75,14 @@ describe("observers that unsubscribe are released (changing map boxes)", () => {
     await settle()
     const seen: number[] = []
     box.subscribe((value) => seen.push(value.length))
+    expect(box.current.map((i) => i.id)).toEqual(["one"])
     await settle()
-    expect(seen).toEqual([1])
+    expect(seen).toEqual([])
+    const done = connector.refresh()
+    http.reply(URL_A, json(doc(["one", "two"])))
+    await done
+    await settle()
+    expect(seen).toEqual([2])
   })
 
   it("an active query is shared: the same filter gives the same observable while someone subscribes (review #664)", async () => {
