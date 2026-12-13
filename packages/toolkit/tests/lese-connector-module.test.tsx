@@ -207,7 +207,12 @@ describe("Lese-Connector: keine Schreibflaeche ueber die URL", () => {
   it("ohne isWritable zeigt `?edit` die Leseansicht", async () => {
     await zeige(`/network/kanban/${AUFGABE.id}?edit`, nurLesend(connector))
     expect(composer()).toBeNull()
-    expect(body().querySelector("[data-panel-kind], [role='dialog'], aside")?.textContent ?? body().textContent).toContain("Kompost umsetzen")
+    // Das Detail ist wirklich offen — in seiner Leseansicht: der Titel als
+    // Ueberschrift des Panels (das Board fuehrt ihn nur als h3 der Karte),
+    // daneben das Aktionsmenue des Details.
+    const titel = [...body().querySelectorAll("h2")].find((h) => h.textContent === "Kompost umsetzen")
+    expect(titel).toBeDefined()
+    expect(body().querySelector("[aria-label='Aktionen']")).not.toBeNull()
   })
 })
 
@@ -294,9 +299,43 @@ describe("Lese-Connector mit Gruppen: das gruppierte Kanban liest nur", () => {
     const fehler = await lasseFallen(ziel, AUFGABE.id)
     expect(fehler).toEqual([])
     expect(verschiebe).not.toHaveBeenCalled()
+    // Ein Drop auf eine gruppierte Spalte schreibt ebenfalls nichts.
+    const spalteImHof = ziel.parentElement!.querySelectorAll<HTMLElement>("[data-kanban-column]")
+    expect(spalteImHof.length).toBeGreaterThan(1)
+    const fehlerSpalte = await lasseFallen(spalteImHof[spalteImHof.length - 1]!, ZWEITE.id)
+    expect(fehlerSpalte).toEqual([])
+    expect((await connector.getItem(ZWEITE.id))?.data.status).toBe("todo")
     // Auf- und Zuklappen bleibt.
     await klick(ziel.querySelector("button")!)
     expect(karte(ZWEITE.id)).toBeNull()
+  })
+})
+
+describe("„Nur meine Aufgaben“ folgt dem Auth-Zustand", () => {
+  const authState = () => (connector as unknown as { authState: { set(v: unknown): void } }).authState
+  const nutzer = () => (connector as unknown as { currentUserObs: { set(v: unknown): void } }).currentUserObs
+
+  it("waehrend die Anmeldung laedt, bleibt der Filter wirksam: nichts Fremdes; angemeldet gefiltert; abgemeldet ruht er", async () => {
+    await zeige("/network/kanban", connector)
+    await oeffneFilter()
+    const schalter = [...body().querySelectorAll<HTMLElement>("button")].find((el) => el.textContent?.trim() === "Nur meine Aufgaben")
+    await klick(schalter!)
+    expect(karte(ZWEITE.id)).toBeNull()
+
+    // Die Anmeldung laedt (z. B. Sitzung wird wiederhergestellt): noch kein Nutzer bekannt.
+    await act(async () => { nutzer().set(null); authState().set({ status: "loading" }) })
+    await settle()
+    expect(karte(ZWEITE.id)).toBeNull()
+
+    await act(async () => { await connector.authenticate("mock", {}) })
+    await settle()
+    expect(karte()).not.toBeNull()
+    expect(karte(ZWEITE.id)).toBeNull()
+
+    await act(async () => { await connector.logout() })
+    await settle()
+    expect(karte()).not.toBeNull()
+    expect(karte(ZWEITE.id)).not.toBeNull()
   })
 })
 

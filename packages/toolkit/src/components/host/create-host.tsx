@@ -142,8 +142,11 @@ export function CreateHostProvider({ children }: { children: ReactNode }) {
   // Erstellen nur mit ItemWriter (Spec 03, Regel 5) — hier, an der einen
   // Stelle, durch die jeder Einstieg laeuft: Plusknopf, Modul-Einstiege und
   // ein `?compose=` in der URL. Ohne die Faehigkeit oeffnet sich nichts.
-  // Ohne Connector (der Host allein am Fokus-Vertrag) gibt es keine
-  // Faehigkeit zu pruefen; dort entscheidet erst der Composer beim Speichern.
+  // Ohne Connector (der Host allein am Fokus-Vertrag, etwa im Test) gibt es
+  // keine Faehigkeit zu pruefen, und der Host nimmt das Erstellen in den
+  // Fokus. Ein Weg am Schreibrecht vorbei ist das nicht: Der Rahmen verlangt
+  // einen Connector, und ein montierter Composer braucht den Provider schon
+  // beim Rendern.
   const connector = useOptionalConnector()
   const canCreate = connector === null || isWritable(connector)
   const canCreateRef = useRef(canCreate)
