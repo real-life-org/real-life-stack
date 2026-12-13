@@ -240,83 +240,100 @@ export function useReactions(itemId: string): UseReactionsResult {
     let userId = currentUserId
     const nochDerselbe = async () => !isAuthenticatable(connector) || (await connector.getCurrentUser())?.id === userId
 
-    // Was dieser Klick schon getan hat — damit ein Fehler nach einem Teilschritt
-    // sagen kann, was geschah und was ausfiel.
-    const deleted: string[] = []
-    let remaining: string[] = []
-    const melde = (fehler: Partial<ReactionFailure>) => {
-      if (latestRef.current !== requestId) return
-      setFailure(fuer, {
-        emoji, readFailed: false, deleted: [...deleted], failedDeletes: [], skippedDeletes: [], writeFailed: false,
-        stoppedBy: null, causes: [], ...fehler,
-      })
+    // Was dieser Klick tatsaechlich getan hat. Daraus entsteht an EINER
+    // Stelle (finally) das Fehlerfeld; kein Ausgang verwirft Gesammeltes.
+    const verlauf = {
+      /** Lesen scheiterte, bevor ein Schreibaufruf erfolgte. */
+      lesefehlerVorher: false,
+      deleted: [] as string[],
+      failedDeletes: [] as string[],
+      skippedDeletes: [] as string[],
+      anlegen: "entfallen" as "gelungen" | "gescheitert" | "entfallen" | "unnoetig",
+      stoppedBy: null as "identity" | "read" | null,
+      causes: [] as unknown[],
     }
-    // Hoert der Klick vor dem naechsten Schreiben auf, nachdem schon etwas
-    // geloescht wurde, steht im Fehler, was noch ausstand.
-    const angehalten = (grund: "identity" | "read", cause?: unknown) => {
-      if (deleted.length === 0 && grund === "identity") return
-      if (deleted.length === 0) {
-        melde({ readFailed: true, causes: cause === undefined ? [] : [cause] })
-        return
+    const geschrieben = () => verlauf.deleted.length + verlauf.failedDeletes.length > 0
+    const fehlerfeld = (): ReactionFailure | null => {
+      const ziel = verlauf.failedDeletes.length === 0 && verlauf.stoppedBy === null
+        && (verlauf.anlegen === "gelungen" || verlauf.anlegen === "unnoetig")
+      if (ziel && !verlauf.lesefehlerVorher) return null
+      // Vor dem ersten Schreiben wegen fremder Anmeldung aufgehoert: nichts geschah.
+      if (!geschrieben() && verlauf.stoppedBy === "identity") return null
+      // Lesen scheiterte, bevor etwas geschrieben wurde: nichts geaendert.
+      if (!geschrieben() && (verlauf.lesefehlerVorher || verlauf.stoppedBy === "read")) {
+        return { emoji, readFailed: true, deleted: [], failedDeletes: [], skippedDeletes: [], writeFailed: false, stoppedBy: null, causes: verlauf.causes }
       }
-      melde({ skippedDeletes: remaining, writeFailed: !isSameEmoji, stoppedBy: grund, causes: cause === undefined ? [] : [cause] })
+      return {
+        emoji,
+        readFailed: false,
+        deleted: verlauf.deleted,
+        failedDeletes: verlauf.failedDeletes,
+        skippedDeletes: verlauf.skippedDeletes,
+        writeFailed: verlauf.anlegen === "gescheitert" || (verlauf.anlegen === "entfallen" && !isSameEmoji),
+        stoppedBy: verlauf.stoppedBy,
+        causes: verlauf.causes,
+      }
     }
-    // Die Pruefung vor einem Schreibaufruf; wirft sie, ist das ein Lesefehler.
-    const darfSchreiben = async (): Promise<boolean> => {
+    // Die Pruefung vor einem Schreibaufruf: fremde Anmeldung oder ein Wurf
+    // beim Pruefen beenden den Versuch; was noch ausstand, wird festgehalten.
+    const darfSchreiben = async (ausstehend: string[]): Promise<boolean> => {
       try {
         if (await nochDerselbe()) return true
-        angehalten("identity")
+        verlauf.stoppedBy = "identity"
       } catch (cause) {
-        angehalten("read", cause)
+        verlauf.stoppedBy = "read"
+        verlauf.causes.push(cause)
       }
+      verlauf.skippedDeletes = ausstehend
       return false
     }
+    // Ein ueberholter Klick meldet nichts; der neuere uebernimmt.
+    let ueberholt = false
 
     try {
       let existingReactions: Item[]
       try {
         existingReactions = await writableConnector.getRelatedItems(itemId, "reactsTo", { direction: "to" })
       } catch (cause) {
-        melde({ readFailed: true, causes: [cause] })
+        verlauf.lesefehlerVorher = true
+        verlauf.causes.push(cause)
         return
       }
-      if (latestRef.current !== requestId) return
+      if (latestRef.current !== requestId) { ueberholt = true; return }
 
       if (userId === undefined && isAuthenticatable(connector)) {
         try {
           userId = (await connector.getCurrentUser())?.id
         } catch (cause) {
-          melde({ readFailed: true, causes: [cause] })
+          verlauf.lesefehlerVorher = true
+          verlauf.causes.push(cause)
           return
         }
-        if (userId === undefined) return
+        // Niemand angemeldet: nichts geschah, kein Fehler; der Eintrag faellt (finally).
+        if (userId === undefined) { verlauf.stoppedBy = "identity"; return }
       }
       // One reaction per user: all own items go, not just one — a leftover
       // would bring the reaction back after the overlay drops.
       const existingMine = userId ? existingReactions.filter((r) => isOwnReactionToClean(r) && r.createdBy === userId) : []
-      if (latestRef.current !== requestId) return
+      if (latestRef.current !== requestId) { ueberholt = true; return }
 
       // Try every delete; one that fails must not hide the others, and no new
       // reaction is written on top of a leftover.
-      const failedDeletes: string[] = []
-      const causes: unknown[] = []
-      remaining = existingMine.map((mine) => mine.id)
-      for (const mine of existingMine) {
-        if (!(await darfSchreiben())) return
-        remaining = remaining.filter((id) => id !== mine.id)
-        await writableConnector.deleteItem(mine.id).then(
-          () => { deleted.push(mine.id) },
-          (cause: unknown) => { failedDeletes.push(mine.id); causes.push(cause) },
+      const ids = existingMine.map((mine) => mine.id)
+      for (const [index, id] of ids.entries()) {
+        if (!(await darfSchreiben(ids.slice(index)))) return
+        await writableConnector.deleteItem(id).then(
+          () => { verlauf.deleted.push(id) },
+          (cause: unknown) => { verlauf.failedDeletes.push(id); verlauf.causes.push(cause) },
         )
-        if (latestRef.current !== requestId) return
+        if (latestRef.current !== requestId) { ueberholt = true; return }
       }
-      if (failedDeletes.length > 0) {
-        melde({ failedDeletes, writeFailed: !isSameEmoji, causes })
-        return
-      }
+      if (verlauf.failedDeletes.length > 0) return
 
-      if (!isSameEmoji) {
-        if (!(await darfSchreiben())) return
+      if (isSameEmoji) {
+        verlauf.anlegen = "unnoetig"
+      } else {
+        if (!(await darfSchreiben([]))) return
         let written: Item
         try {
           written = await writableConnector.createItem({
@@ -327,17 +344,21 @@ export function useReactions(itemId: string): UseReactionsResult {
             relations: [{ predicate: "reactsTo", target: `item:${itemId}` }],
           })
         } catch (cause) {
-          melde({ writeFailed: true, causes: [cause] })
+          verlauf.anlegen = "gescheitert"
+          verlauf.causes.push(cause)
           return
         }
+        verlauf.anlegen = "gelungen"
         if (latestRef.current === requestId) {
           setPending((current) => (current && current.emoji === emoji ? { ...current, writtenId: written.id } : current ?? null))
         }
       }
       gelungen = true
-      if (latestRef.current === requestId) setFailure(fuer, null)
     } finally {
-      if (!gelungen && latestRef.current === requestId) setPending(null)
+      if (!ueberholt && latestRef.current === requestId) {
+        setFailure(fuer, fehlerfeld())
+        if (!gelungen) setPending(null)
+      }
     }
   }, [connector, itemId, anfrage, myReaction, currentUserId, setBound, setFailure])
 
