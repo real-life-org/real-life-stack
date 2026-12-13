@@ -1600,9 +1600,15 @@ export class WotConnector extends BaseConnector implements GroupScopeCapable, Ac
     const key = `${options?.limit ?? ""}`
     let observable = this.activityObservables.get(key)
     if (!observable) {
-      observable = createObservable<ActivityEntry[]>([])
+      // Starts unloaded; markLoaded() once the first read settles — also when
+      // it is empty or fails (spec 02, Observable, rule 3).
+      observable = createObservable<ActivityEntry[]>([], false)
       this.activityObservables.set(key, observable)
-      void this.getActivity(options).then((entries) => observable!.set(entries))
+      const created = observable
+      void this.getActivity(options)
+        .then((entries) => created.set(entries))
+        .catch((err) => console.error("[WotConnector] observeActivity initial load failed", err))
+        .finally(() => created.markLoaded())
     }
     return observable
   }
@@ -1623,7 +1629,8 @@ export class WotConnector extends BaseConnector implements GroupScopeCapable, Ac
     const key = `${options?.limit ?? ""}`
     let observable = this.scopedActivityObservables.get(key)
     if (!observable) {
-      observable = createObservable<ScopedActivityEntry[]>([])
+      // Starts unloaded; the first refresh marks it loaded (see below).
+      observable = createObservable<ScopedActivityEntry[]>([], false)
       this.scopedActivityObservables.set(key, observable)
       this.refreshScopedActivity(key, observable, options)
     }
@@ -1633,9 +1640,16 @@ export class WotConnector extends BaseConnector implements GroupScopeCapable, Ac
   private refreshScopedActivity(key: string, observable: ReactiveObservable<ScopedActivityEntry[]>, options?: { limit?: number }): void {
     const generation = (this.scopedActivityRefreshGeneration.get(key) ?? 0) + 1
     this.scopedActivityRefreshGeneration.set(key, generation)
-    void this.getScopedActivity(options).then((entries) => {
-      if (this.scopedActivityRefreshGeneration.get(key) === generation && this.scopedActivityObservables.get(key) === observable) observable.set(entries)
-    })
+    const aktuell = () => this.scopedActivityRefreshGeneration.get(key) === generation && this.scopedActivityObservables.get(key) === observable
+    void this.getScopedActivity(options)
+      .then((entries) => {
+        if (aktuell()) observable.set(entries)
+      })
+      .catch((err) => console.error("[WotConnector] observeScopedActivity load failed", err))
+      // The latest refresh settles the first read — also when empty or failed.
+      .finally(() => {
+        if (aktuell()) observable.markLoaded()
+      })
   }
 
   async getNotificationState(): Promise<NotificationState> {
@@ -1822,10 +1836,16 @@ export class WotConnector extends BaseConnector implements GroupScopeCapable, Ac
   ): Observable<Item[]> {
     const key = `${itemId}:${predicate ?? ""}:${JSON.stringify(options ?? {})}`
     if (!this.relatedObservables.has(key)) {
-      const obs = createObservable<Item[]>([])
+      // Starts unloaded, like observe/observeItem: markLoaded() once the first
+      // read settles — also for an empty result and when the read fails — so
+      // consumers can tell "still loading" from "loaded, nothing related".
+      const obs = createObservable<Item[]>([], false)
       this.relatedObservables.set(key, obs)
       this.relatedObservableParams.set(key, { itemId, predicate, options })
-      void this.getRelatedItems(itemId, predicate, options).then((items) => obs.set(items))
+      void this.getRelatedItems(itemId, predicate, options)
+        .then((items) => obs.set(items))
+        .catch((err) => console.error("[WotConnector] observeRelatedItems initial load failed", err))
+        .finally(() => obs.markLoaded())
     }
     return this.relatedObservables.get(key)!
   }
