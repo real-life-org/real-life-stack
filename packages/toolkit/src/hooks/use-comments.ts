@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo } from "react"
 import type { Item, RelatedItemsOptions } from "@real-life/data-interface"
 import { isWritable, hasRelations, hasUserLookup, isAuthenticatable, deriveContext } from "@real-life/data-interface"
 import { useOptionalConnector, useConnector } from "./connector-context"
@@ -8,6 +8,7 @@ import { standingMark, useCanVerifyItems, useItemStandings, type StandingMark } 
 
 const NO_COMMENT_ITEMS: Item[] = []
 const NO_REPLIES: CommentWithAuthor[] = []
+const NO_AUTHORS = new Map<string, { name: string; avatar?: string }>()
 
 /** A comment with resolved author info, for UI rendering. */
 export interface CommentWithAuthor {
@@ -132,7 +133,11 @@ export function useComments(itemId: string): UseCommentsResult {
   }, [allComments, marks])
 
   // Resolve author info asynchronously
-  const [resolvedAuthors, setResolvedAuthors] = useState<Map<string, { name: string; avatar?: string }>>(new Map())
+  // Gebunden an die Anfrage (Connector, Item): Namen aus einem anderen
+  // Connector gelten nie, auch nicht im ersten Commit nach einem Wechsel.
+  const anfrage = useRequestKey(connector, itemId)
+  const [boundAuthors, setBoundAuthors] = useRequestState<Map<string, { name: string; avatar?: string }>>(anfrage)
+  const resolvedAuthors = boundAuthors ?? NO_AUTHORS
 
   useEffect(() => {
     if (!hasUserLookup(connector)) return
@@ -154,13 +159,13 @@ export function useComments(itemId: string): UseCommentsResult {
         }
       }
       if (!cancelled) {
-        setResolvedAuthors(resolved)
+        setBoundAuthors(anfrage, resolved)
       }
     }
 
     resolve()
     return () => { cancelled = true }
-  }, [connector, allComments])
+  }, [connector, anfrage, allComments, setBoundAuthors])
 
   // Merge resolved authors into comments
   const commentsWithAuthors: CommentWithAuthor[] = useMemo(() => {

@@ -537,7 +537,7 @@
             "docs/spec/08-relation-records.md"
           ],
           "source": "packages/toolkit/src/hooks/use-comments.ts",
-          "line": 72
+          "line": 73
         },
         {
           "name": "useReplies",
@@ -552,7 +552,7 @@
             "docs/spec/08-relation-records.md"
           ],
           "source": "packages/toolkit/src/hooks/use-comments.ts",
-          "line": 234
+          "line": 239
         },
         {
           "name": "useReactions",
@@ -612,7 +612,7 @@
             "docs/spec/08-relation-records.md"
           ],
           "source": "packages/toolkit/src/hooks/use-votes.ts",
-          "line": 56
+          "line": 58
         },
         {
           "name": "useVotes",
@@ -627,7 +627,7 @@
             "docs/spec/08-relation-records.md"
           ],
           "source": "packages/toolkit/src/hooks/use-votes.ts",
-          "line": 236
+          "line": 269
         },
         {
           "name": "useVoteUsers",
@@ -642,7 +642,7 @@
             "docs/spec/08-relation-records.md"
           ],
           "source": "packages/toolkit/src/hooks/use-votes.ts",
-          "line": 422
+          "line": 457
         }
       ]
     },

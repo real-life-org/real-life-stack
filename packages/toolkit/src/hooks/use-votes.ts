@@ -8,13 +8,15 @@ import {
   hasRelationRecordWriter,
   isAuthenticatable,
   hasUserLookup,
+  itemContent,
+  itemContentHash,
   jcsCanonicalize,
   relationAuthorialPayload,
   voteRecordInput,
   votesFromRelationRecords,
 } from "@real-life/data-interface"
 import { useConnector } from "./connector-context"
-import { useCountingContentHashes } from "./use-item-standing"
+import { standingStateCounts, useItemStandings } from "./use-item-standing"
 import { useObservableSnapshot } from "./use-observable-snapshot"
 import { useRequestKey, useRequestState } from "./use-request-state"
 import { useResonancePopulation } from "./use-resonance-population"
@@ -151,10 +153,43 @@ function useRecordVerification(anfrage: object, records: RelationRecord[], recor
 }
 
 /** The statement item, reactive — its wording decides which votes count. */
-function useStatement(statementId: string): Item | null {
+function useStatement(statementId: string): { statement: Item | null; loading: boolean } {
   const connector = useConnector()
   const observable = useMemo(() => connector.observeItem(statementId), [connector, statementId])
-  return useObservableSnapshot<Item | null>(observable, null).data
+  const { data, isLoading } = useObservableSnapshot<Item | null>(observable, null)
+  return { statement: data, loading: isLoading }
+}
+
+/**
+ * Der zaehlende Wortlaut der Aussage: ihr Inhalts-Hash, sofern sie zaehlt
+ * (Spec 08: Urteil positiv). Der Hash entsteht asynchron und gehoert zur
+ * Anfrage (`useRequestState`): Ein Hash einer vorigen Aussage wird nie der
+ * neuen zugeordnet, und er gilt nur fuer genau den Inhalt, aus dem er
+ * berechnet wurde. `pending` heisst: Aussage, ihr Urteil oder ihr Hash
+ * stehen noch aus — dann ist das erste Lesen nicht abgeschlossen.
+ */
+function useWording(anfrage: object, statementId: string): { statement: Item | null; contentHash: string | null; pending: boolean } {
+  const { statement, loading } = useStatement(statementId)
+  const statements = useMemo(() => (statement ? [statement] : []), [statement])
+  // Das Urteil ueber die Aussage haengt am Inhalt (verdictKey) und am Connector.
+  const standing = useItemStandings(statements).get(statementId)
+  const counts = statement !== null && standingStateCounts(standing)
+  const contentKey = counts ? jcsCanonicalize(itemContent(statement!)) : null
+  const [stand, setStand] = useRequestState<{ key: string; hash: string | null }>(anfrage)
+
+  useEffect(() => {
+    if (statement === null || contentKey === null) return
+    let cancelled = false
+    ;(async () => {
+      const hash = await itemContentHash(statement)
+      if (!cancelled) startTransition(() => setStand(anfrage, { key: contentKey, hash }))
+    })()
+    return () => { cancelled = true }
+  }, [anfrage, statement, contentKey, setStand])
+
+  const contentHash = contentKey !== null && stand?.key === contentKey ? stand.hash : null
+  const pending = loading || standing === "pending" || (contentKey !== null && stand?.key !== contentKey)
+  return { statement, contentHash, pending }
 }
 
 /**
@@ -162,10 +197,8 @@ function useStatement(statementId: string): Item | null {
  * CURRENT wording of a statement with a positive verdict count. The others
  * are votes for another version — shown to their voter, never counted.
  */
-function useVotesForWording(statementId: string, verifiedRecords: RelationRecord[]) {
-  const statement = useStatement(statementId)
-  const statements = useMemo(() => (statement ? [statement] : []), [statement])
-  const contentHash = useCountingContentHashes(statements).get(statementId) ?? null
+function useVotesForWording(anfrage: object, statementId: string, verifiedRecords: RelationRecord[]) {
+  const { statement, contentHash, pending } = useWording(anfrage, statementId)
   const partition = useMemo(() => {
     const all = votesFromRelationRecords(verifiedRecords)
     const { counted } = partitionVotesByContent(all, contentHash)
@@ -174,7 +207,7 @@ function useVotesForWording(statementId: string, verifiedRecords: RelationRecord
     // earlier version and votes without a hash. Shown to their voter only.
     return { counted, notCounted: all.filter((vote) => !countedIds.has(vote.recordId)) }
   }, [verifiedRecords, contentHash])
-  return { statement, contentHash, ...partition }
+  return { statement, contentHash, wordingPending: pending, ...partition }
 }
 
 /** Aggregated vote distribution for a statement. */
@@ -257,18 +290,20 @@ export function useVotes(statementId: string): UseVotesResult {
   const canWrite = hasRelationRecordWriter(connector)
   const anfrage = useRequestKey(connector, statementId, recordsObservable)
   const { verified: verifiedRecords, firstReadDone, unverified } = useRecordVerification(anfrage, records, recordsLoading)
+  const { contentHash, counted: votes, notCounted, wordingPending } = useVotesForWording(anfrage, statementId, verifiedRecords)
   // Drei getrennte Dinge: erstes Lesen (noch nichts bekannt → `isLoading`),
   // eigene Stimme bekannt oder nicht (`myVotePending`) und die laufende
   // Nachpruefung neuer Datensaetze, waehrend der bestaetigte Zahlen sichtbar
   // bleiben. Unbekannt ist die eigene Stimme beim ersten Lesen und solange
   // ein Datensatz des eigenen Nutzers ungeprueft ist — eine fremde neue
   // Stimme aendert daran nichts.
-  const isLoading = !firstReadDone
+  // Erstes Lesen: Stimmen geladen und geprueft UND der zaehlende Wortlaut
+  // (Aussage, Urteil, Hash) bekannt.
+  const isLoading = !firstReadDone || wordingPending
   const myVotePending = useMemo(
     () => isLoading || (currentUserId !== undefined && records.some((record) => record.from === `global:${currentUserId}` && unverified(record))),
     [isLoading, currentUserId, records, unverified],
   )
-  const { contentHash, counted: votes, notCounted } = useVotesForWording(statementId, verifiedRecords)
   // Voting needs a COUNTING wording: the verified content hash of a statement
   // with a positive verdict — never a hash computed from unverified content.
   const canVote = canWrite && canRead && isAuthenticatable(connector) && currentUserId !== undefined && contentHash !== null
@@ -436,7 +471,7 @@ export function useVoteUsers(statementId: string, enabled = true): UseVoteUsersR
   // Eine Anfrage: Connector, Aussage und ob die Liste aktiv ist (die Quelle).
   const anfrage = useRequestKey(connector, statementId, enabled, recordsObservable)
   const { verified: verifiedRecords, firstReadDone } = useRecordVerification(anfrage, records, recordsLoading)
-  const { counted } = useVotesForWording(statementId, verifiedRecords)
+  const { counted, wordingPending } = useVotesForWording(anfrage, statementId, verifiedRecords)
   const population = useResonancePopulation()
   const votes = useMemo(
     () => counted
@@ -466,7 +501,7 @@ export function useVoteUsers(statementId: string, enabled = true): UseVoteUsersR
   const namenStehenAus = votes.some((vote) => !names.has(vote.voterId))
   // Erst geladen, wenn die Stimmen gelesen, zum ersten Mal geprueft und ihre
   // Namen aufgeloest sind — waehrend der ersten Pruefung nicht „leer und fertig".
-  const isLoading = recordsObservable !== null && (!firstReadDone || namenStehenAus)
+  const isLoading = recordsObservable !== null && (!firstReadDone || wordingPending || namenStehenAus)
 
   useEffect(() => {
     if (!recordsObservable) return

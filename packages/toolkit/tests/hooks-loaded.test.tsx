@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement, Profiler, useLayoutEffect, type ReactNode } from "react"
 import { createRoot, type Root } from "react-dom/client"
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createObservable, itemContentHash, voteRecordInput, type AuthState, type Item, type ReactiveObservable, type RelationRecord, type User } from "@real-life/data-interface"
 
 import { MockConnector } from "@real-life/mock-connector"
@@ -539,6 +539,65 @@ describe("Stimmen: erstes Lesen, eigene Stimme, Nachpruefung", () => {
     await w.gibNamenFrei()
     await eingeschwungen()
     expect(namen.at(-1)).toEqual({ loading: false, ids: "u2,u3" })
+  })
+
+  // Der Inhalts-Hash der Aussage gehoert zur Anfrage: Solange er fehlt, ist
+  // das erste Lesen nicht abgeschlossen und die eigene Stimme unbekannt.
+  function halteHash() {
+    const digest = crypto.subtle.digest.bind(crypto.subtle)
+    const offen: Array<() => void> = []
+    let halten = true
+    const spy = vi.spyOn(crypto.subtle, "digest").mockImplementation(((algorithm: AlgorithmIdentifier, data: BufferSource) =>
+      halten
+        ? new Promise<ArrayBuffer>((resolve, reject) => { offen.push(() => { digest(algorithm, data).then(resolve, reject) }) })
+        : digest(algorithm, data)) as typeof crypto.subtle.digest)
+    return {
+      offen: () => offen.length,
+      neueSofort: () => { halten = false },
+      gibFrei: async () => { halten = false; await act(async () => { while (offen.length) offen.shift()!() }) },
+      ende: () => spy.mockRestore(),
+    }
+  }
+
+  it("Hash der Aussage angehalten: laedt, keine Zahlen, eigene Stimme unbekannt; danach gezaehlt", async () => {
+    const w = await welt((ich) => [stimme("v-ich", ich)])
+    const h = halteHash()
+    try {
+      stand = []
+      await zeige(w.mock, <StimmProbe />)
+      await eingeschwungen()
+      expect(h.offen()).toBeGreaterThan(0)
+      expect(stand.length).toBeGreaterThan(0)
+      expect(stand.every((s) => s.loading && s.total === 0 && s.eigeneOffen)).toBe(true)
+      await h.gibFrei()
+      await eingeschwungen()
+      expect(stand.at(-1)).toEqual({ loading: false, total: 1, eigeneOffen: false })
+    } finally {
+      h.ende()
+    }
+  })
+
+  it("Wechsel der Aussage, waehrend der Hash der alten aussteht: der spaete Hash aendert an der neuen nichts", async () => {
+    const w = await welt(() => [stimme("v-timo", "u2")], { zweite: [stimme("v-lea", "u3")] })
+    const h = halteHash()
+    try {
+      stand = []
+      await zeige(w.mock, <StimmProbe aussage="s1" />)
+      await eingeschwungen()
+      expect(stand.at(-1)).toMatchObject({ loading: true, total: 0 })
+      h.neueSofort()
+      await zeige(w.mock, <StimmProbe aussage="s2" />)
+      await eingeschwungen()
+      expect(stand.at(-1)).toEqual({ loading: false, total: 1, eigeneOffen: false })
+      const vorher = stand.length
+      await h.gibFrei()
+      await eingeschwungen()
+      // Kein neuer Stand durch den spaeten Hash von s1, und s2 bleibt bei seinen Zahlen.
+      expect(stand.slice(vorher).every((s) => !s.loading && s.total === 1)).toBe(true)
+      expect(stand.at(-1)).toEqual({ loading: false, total: 1, eigeneOffen: false })
+    } finally {
+      h.ende()
+    }
   })
 
   // Runde 4: „erstes Lesen abgeschlossen“ = Quelle geladen UND (leer ODER
