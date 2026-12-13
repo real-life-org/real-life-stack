@@ -225,13 +225,6 @@ describe("Auth-Hooks: „laedt“ heisst Auth-Zustand `loading`", () => {
 
 /**
  * Die echte Relations-Fassade (`createDefaultRelationStore` im
- * Mock-Connector) liefert bei jedem Lesen von `current` ein neues Array.
- * Ohne Benachrichtigung darf das weder eine Schleife noch einen Commit
- * ausloesen — gezaehlt werden Commits (Profiler), nicht Renderaufrufe.
- */
-
-/**
- * Die echte Relations-Fassade (`createDefaultRelationStore` im
  * Mock-Connector) liefert zwischen zwei Aenderungen dieselbe Liste
  * (Spec 02, Observable, Regel 7). Ohne Benachrichtigung entsteht kein Commit
  * — gezaehlt werden Commits (Profiler), nicht Renderaufrufe.

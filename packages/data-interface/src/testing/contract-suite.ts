@@ -837,50 +837,6 @@ export function describeDataInterfaceContract(name: string, harness: ContractHar
         expect(observable.current).toBe(first)
         expect(observable.loaded).toBe(firstLoaded)
       }
-      /**
-       * Beobachtet ein Observable VOR einer Aenderung und haelt in jedem
-       * Rueckruf den gemeldeten Stand fest (`current` und `loaded` zum
-       * Zeitpunkt der Meldung). Gewartet wird auf eine Meldung, deren Stand
-       * die Bedingung erfuellt — ein stiller Wechsel nach einer Meldung zaehlt
-       * nicht. Sicher auch, wenn `subscribe` synchron zurueckruft.
-       */
-      const beobachte = <T,>(observable: { current: T; loaded?: boolean; subscribe(cb: () => void): () => void }) => {
-        const staende: Array<{ value: T; loaded: boolean }> = []
-        const warten: Array<() => void> = []
-        let stop: (() => void) | undefined = undefined
-        stop = observable.subscribe(() => {
-          staende.push({ value: observable.current, loaded: observable.loaded !== false })
-          for (const pruefe of [...warten]) pruefe()
-        })
-        return {
-          meldungen: () => staende.length,
-          /** Wartet auf eine Meldung NACH `seit` (Anzahl), deren gemeldeter Stand `bedingung` erfuellt. */
-          bisGemeldet: (bedingung: (stand: { value: T; loaded: boolean }) => boolean, seit = 0) => new Promise<{ value: T; loaded: boolean }>((resolve) => {
-            const pruefe = () => {
-              const treffer = staende.slice(seit).find(bedingung)
-              if (!treffer) return
-              warten.splice(warten.indexOf(pruefe), 1)
-              resolve(treffer)
-            }
-            warten.push(pruefe)
-            pruefe()
-          }),
-          ende: () => {
-            stop?.()
-          },
-        }
-      }
-      /** Wartet auf einen Ausgangsstand: gilt er schon, sofort; sonst auf eine Meldung mit ihm. */
-      const bis = async <T,>(observable: { current: T; loaded?: boolean; subscribe(cb: () => void): () => void }, bedingung: (stand: { value: T; loaded: boolean }) => boolean) => {
-        const b = beobachte(observable)
-        try {
-          if (bedingung({ value: observable.current, loaded: observable.loaded !== false })) return
-          await b.bisGemeldet(bedingung)
-        } finally {
-          b.ende()
-        }
-      }
-
       it("observe: current is the same reference when read twice", async () => {
         await withConnector(async ({ connector }) => {
           zweimal(connector.observe({}))
@@ -924,18 +880,7 @@ export function describeDataInterfaceContract(name: string, harness: ContractHar
           const type = unique("ct-change")
           const observable = connector.observe({ type })
           await bis(observable, (stand) => stand.loaded)
-          const vorher = observable.current
-          // Vor dem Schreiben abonnieren: Eine MELDUNG muss den neuen Stand tragen.
-          const b = beobachte(observable)
-          try {
-            const seit = b.meldungen()
-            const created = await connector.createItem({ type, createdBy: currentUserId, data: { title: "a" } })
-            const gemeldet = await b.bisGemeldet((stand) => stand.value.some(({ id }) => id === created.id), seit)
-            expect(gemeldet.value).not.toBe(vorher)
-            expect(observable.current).not.toBe(vorher)
-          } finally {
-            b.ende()
-          }
+          await expectCreateReported(observable, () => connector.createItem({ type, createdBy: currentUserId, data: { title: "a" } }))
         })
       })
 
@@ -946,36 +891,9 @@ export function describeDataInterfaceContract(name: string, harness: ContractHar
           const created = await connector.createItem({ type, createdBy: currentUserId, data: { title: "alt" } })
           const liste = connector.observe({ type })
           const einzeln = connector.observeItem(created.id)
-          const titel = (item: Item | null | undefined) => (item?.data as { title?: string } | undefined)?.title
-          const inListe = (items: Item[]) => titel(items.find(({ id }) => id === created.id))
-          await bis(liste, (stand) => inListe(stand.value) === "alt")
-          await bis(einzeln, (stand) => titel(stand.value) === "alt")
-          const alteListe = liste.current
-          const altesItem = alteListe.find(({ id }) => id === created.id)!
-          const altesEinzel = einzeln.current!
-
-          // Vor dem Schreiben abonnieren: Eine MELDUNG muss den neuen Stand tragen.
-          const bListe = beobachte(liste)
-          const bEinzeln = beobachte(einzeln)
-          try {
-            const seitListe = bListe.meldungen()
-            const seitEinzeln = bEinzeln.meldungen()
+          await expectUpdateReplaces(liste, einzeln, created.id, "alt", "neu", async () => {
             await connector.updateItem(created.id, { data: { title: "neu" } })
-            const neueListe = await bListe.bisGemeldet((stand) => inListe(stand.value) === "neu", seitListe)
-            const neuesEinzel = await bEinzeln.bisGemeldet((stand) => titel(stand.value) === "neu", seitEinzeln)
-            expect(neueListe.value).not.toBe(alteListe)
-            expect(neueListe.value.find(({ id }) => id === created.id)).not.toBe(altesItem)
-            expect(neuesEinzel.value).not.toBe(altesEinzel)
-          } finally {
-            bListe.ende()
-            bEinzeln.ende()
-          }
-
-          // Veroeffentlichte Werte sind unveraenderlich: die alte LISTE und die
-          // alten Items zeigen weiter den alten Stand.
-          expect(inListe(alteListe)).toBe("alt")
-          expect(titel(altesItem)).toBe("alt")
-          expect(titel(altesEinzel)).toBe("alt")
+          })
         })
       })
 
@@ -984,7 +902,7 @@ export function describeDataInterfaceContract(name: string, harness: ContractHar
           const observable = connector.observe({ type: unique("ct-loaded") })
           if (observable.loaded !== false) return
           // Sofort abonnieren; wird `loaded` wahr, MUSS eine Meldung es tragen.
-          const b = beobachte(observable)
+          const b = beobachte(observable, () => null)
           // Zwischen Lesen und Abo schon geladen: dann ist keine Meldung mehr
           // zu erwarten, der Fall laesst sich hier nicht pruefen.
           if (observable.loaded !== false && b.meldungen() === 0) {
@@ -1000,4 +918,126 @@ export function describeDataInterfaceContract(name: string, harness: ContractHar
       })
     })
   })
+}
+
+// ---------------------------------------------------------------------------
+// Meldungsnachweis fuer Regel 7 (Spec 02, Observable). Ausserhalb der Suite,
+// damit er sich auch gegen ein einzelnes (absichtlich falsches) Observable
+// pruefen laesst.
+
+type Beobachtbar<T> = { current: T; loaded?: boolean; subscribe(cb: () => void): () => void }
+type Stand<T, K> = { value: T; loaded: boolean; kopie: K }
+
+/**
+ * Beobachtet ein Observable VOR einer Aenderung und haelt in jedem Rueckruf
+ * den gemeldeten Stand fest: die Referenz (fuer Identitaetspruefungen) UND
+ * eine Kopie der gepruften Inhalte als Werte, gezogen im Rueckruf selbst.
+ * Gewartet wird auf eine Meldung, deren KOPIE die Bedingung erfuellt — was
+ * die Quelle nach der Meldung still aendert, zaehlt nicht. Sicher auch, wenn
+ * `subscribe` synchron zurueckruft.
+ */
+function beobachte<T, K>(observable: Beobachtbar<T>, kopiere: (value: T) => K) {
+  const staende: Array<Stand<T, K>> = []
+  const warten: Array<() => void> = []
+  let stop: (() => void) | undefined = undefined
+  stop = observable.subscribe(() => {
+    const value = observable.current
+    staende.push({ value, loaded: observable.loaded !== false, kopie: kopiere(value) })
+    for (const pruefe of [...warten]) pruefe()
+  })
+  return {
+    meldungen: () => staende.length,
+    /** Wartet auf eine Meldung NACH `seit` (Anzahl), deren gemeldeter Stand `bedingung` erfuellt. */
+    bisGemeldet: (bedingung: (stand: Stand<T, K>) => boolean, seit = 0) => new Promise<Stand<T, K>>((resolve) => {
+      const pruefe = () => {
+        const treffer = staende.slice(seit).find(bedingung)
+        if (!treffer) return
+        warten.splice(warten.indexOf(pruefe), 1)
+        resolve(treffer)
+      }
+      warten.push(pruefe)
+      pruefe()
+    }),
+    ende: () => {
+      stop?.()
+    },
+  }
+}
+
+/** Wartet auf einen Ausgangsstand: gilt er schon, sofort; sonst auf eine Meldung mit ihm. */
+async function bis<T, K = null>(observable: Beobachtbar<T>, bedingung: (stand: Stand<T, K>) => boolean, kopiere: (value: T) => K = () => null as K) {
+  const b = beobachte(observable, kopiere)
+  try {
+    const value = observable.current
+    if (bedingung({ value, loaded: observable.loaded !== false, kopie: kopiere(value) })) return
+    await b.bisGemeldet(bedingung)
+  } finally {
+    b.ende()
+  }
+}
+
+const titelVon = (item: Item | null | undefined) => (item?.data as { title?: string } | undefined)?.title
+type ListenKopie = Array<{ id: string; title: string | undefined }>
+/** Ids und Titel einer Liste als Werte, im Moment der Meldung. */
+const listenKopie = (items: Item[]): ListenKopie => items.map((item) => ({ id: item.id, title: titelVon(item) }))
+
+/**
+ * Regel 7, Anlegen: Abonniert VOR dem Schreiben; eine MELDUNG muss das
+ * angelegte Item tragen (gemessen an der im Rueckruf gezogenen Kopie), und
+ * die gemeldete Liste ist eine neue.
+ */
+export async function expectCreateReported(observable: Beobachtbar<Item[]>, create: () => Promise<Item>): Promise<void> {
+  const vorher = observable.current
+  const b = beobachte(observable, listenKopie)
+  try {
+    const seit = b.meldungen()
+    const created = await create()
+    const gemeldet = await b.bisGemeldet((stand) => stand.kopie.some(({ id }) => id === created.id), seit)
+    expect(gemeldet.value).not.toBe(vorher)
+    expect(observable.current).not.toBe(vorher)
+  } finally {
+    b.ende()
+  }
+}
+
+/**
+ * Regel 7, Aktualisieren: Eine MELDUNG der Liste und eine des Einzelitems
+ * muessen den neuen Titel tragen (Kopie im Rueckruf); Liste und Item sind
+ * neue Objekte; die alte Liste, das alte Item und der alte Einzelwert zeigen
+ * danach weiter den alten Titel (veroeffentlichte Werte sind unveraenderlich).
+ */
+export async function expectUpdateReplaces(
+  liste: Beobachtbar<Item[]>,
+  einzeln: Beobachtbar<Item | null>,
+  itemId: string,
+  alt: string,
+  neu: string,
+  update: () => Promise<void>,
+): Promise<void> {
+  const inListe = (kopie: ListenKopie) => kopie.find(({ id }) => id === itemId)?.title
+  await bis<Item[], ListenKopie>(liste, (stand) => inListe(stand.kopie) === alt, listenKopie)
+  await bis<Item | null, { title: string | undefined }>(einzeln, (stand) => stand.kopie.title === alt, (item) => ({ title: titelVon(item) }))
+  const alteListe = liste.current
+  const altesItem = alteListe.find(({ id }) => id === itemId)!
+  const altesEinzel = einzeln.current!
+
+  const bListe = beobachte(liste, listenKopie)
+  const bEinzeln = beobachte(einzeln, (item) => ({ title: titelVon(item) }))
+  try {
+    const seitListe = bListe.meldungen()
+    const seitEinzeln = bEinzeln.meldungen()
+    await update()
+    const neueListe = await bListe.bisGemeldet((stand) => inListe(stand.kopie) === neu, seitListe)
+    const neuesEinzel = await bEinzeln.bisGemeldet((stand) => stand.kopie.title === neu, seitEinzeln)
+    expect(neueListe.value).not.toBe(alteListe)
+    expect(neueListe.value.find(({ id }) => id === itemId)).not.toBe(altesItem)
+    expect(neuesEinzel.value).not.toBe(altesEinzel)
+  } finally {
+    bListe.ende()
+    bEinzeln.ende()
+  }
+
+  expect(titelVon(alteListe.find(({ id }) => id === itemId))).toBe(alt)
+  expect(titelVon(altesItem)).toBe(alt)
+  expect(titelVon(altesEinzel)).toBe(alt)
 }
