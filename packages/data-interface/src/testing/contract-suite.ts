@@ -80,6 +80,13 @@ export interface ContractHarness {
    * connector-eigenen Test.
    */
   observesGroupScopeLive?: boolean
+  /**
+   * `false`, wenn der Harness überhaupt keine Live-Meldungen trägt
+   * (WoT-Light-Harness ohne Replikations-Laufzeit). Die Fälle, die auf eine
+   * Meldung nach einer Änderung warten, entfallen dann; sie stehen im
+   * connector-eigenen Test.
+   */
+  observesLive?: boolean
 }
 
 let uniqueCounter = 0
@@ -736,14 +743,34 @@ export function describeDataInterfaceContract(name: string, harness: ContractHar
       })
     })
 
-    // Spec 02, Observable: `current` ist zwischen zwei Aenderungen dieselbe
-    // Referenz. Zweimal lesen ohne Aenderung dazwischen — keine Zeitannahme.
+    // Spec 02, Observable, Regel 7: `current` ist zwischen zwei Aenderungen
+    // dieselbe Referenz; ein veroeffentlichter Wert ist unveraenderlich, eine
+    // Aenderung ersetzt Liste und geaendertes Item; Aenderungen von Wert und
+    // `loaded` werden gemeldet (gebuendelt erlaubt). Keine Zeitannahmen: wo
+    // eine Aenderung asynchron ankommt, wartet der Fall auf die Meldung.
     describe("observable reference stability", () => {
       const zweimal = <T,>(observable: { current: T; loaded?: boolean }) => {
         const first = observable.current
         const firstLoaded = observable.loaded
         expect(observable.current).toBe(first)
         expect(observable.loaded).toBe(firstLoaded)
+      }
+      /** Wartet, bis `bedingung` gilt — erst abonnieren, dann pruefen. */
+      const bis = async (observable: { subscribe(cb: () => void): () => void }, bedingung: () => boolean) => {
+        await new Promise<void>((resolve) => {
+          let fertig = false
+          const stop = observable.subscribe(() => {
+            if (fertig || !bedingung()) return
+            fertig = true
+            stop()
+            resolve()
+          })
+          if (bedingung()) {
+            fertig = true
+            stop()
+            resolve()
+          }
+        })
       }
 
       it("observe: current is the same reference when read twice", async () => {
@@ -773,11 +800,79 @@ export function describeDataInterfaceContract(name: string, harness: ContractHar
         await withConnector(async ({ connector, currentUserId }) => {
           if (!hasRelationRecords(connector)) return
           if (hasRelationRecordWriter(connector) && isWritable(connector)) {
-            await connector.createRelationRecord({ predicate: "votesOn", from: `global:${currentUserId}`, to: `item:${unique("ct-stable-stmt")}`, fields: { value: "green" } })
+            // Ein gueltiges Ziel aus dem Bestand des Connectors, kein erfundenes.
+            const target = await connector.createItem({ type: "statement", createdBy: currentUserId, data: { text: "ct" } })
+            await connector.createRelationRecord({ predicate: "votesOn", from: `global:${currentUserId}`, to: `item:${target.id}`, fields: { value: "green" } })
           }
           zweimal(connector.observeRelationRecords())
           zweimal(connector.observeRelationRecords({ predicate: "votesOn" }))
           zweimal(connector.observeRelationNeighbors(`global:${currentUserId}`))
+        })
+      })
+
+      it("after a change, observe delivers a new list", async () => {
+        if (harness.observesLive === false) return
+        await withConnector(async ({ connector, currentUserId }) => {
+          if (!isWritable(connector)) return
+          const type = unique("ct-change")
+          const observable = connector.observe({ type })
+          await bis(observable, () => observable.loaded !== false)
+          const vorher = observable.current
+          const created = await connector.createItem({ type, createdBy: currentUserId, data: { title: "a" } })
+          await bis(observable, () => observable.current.some(({ id }) => id === created.id))
+          expect(observable.current).not.toBe(vorher)
+        })
+      })
+
+      it("updating an item replaces it: a new item object and a new list, the old ones unchanged", async () => {
+        if (harness.observesLive === false) return
+        await withConnector(async ({ connector, currentUserId }) => {
+          if (!isWritable(connector)) return
+          const type = unique("ct-update")
+          const created = await connector.createItem({ type, createdBy: currentUserId, data: { title: "alt" } })
+          const liste = connector.observe({ type })
+          const einzeln = connector.observeItem(created.id)
+          const titel = (item: Item | null | undefined) => (item?.data as { title?: string } | undefined)?.title
+          await bis(liste, () => titel(liste.current.find(({ id }) => id === created.id)) === "alt")
+          await bis(einzeln, () => titel(einzeln.current) === "alt")
+          const alteListe = liste.current
+          const altesItem = alteListe.find(({ id }) => id === created.id)!
+          const altesEinzel = einzeln.current!
+
+          await connector.updateItem(created.id, { data: { title: "neu" } })
+          await bis(liste, () => titel(liste.current.find(({ id }) => id === created.id)) === "neu")
+          await bis(einzeln, () => titel(einzeln.current) === "neu")
+
+          expect(liste.current).not.toBe(alteListe)
+          expect(liste.current.find(({ id }) => id === created.id)).not.toBe(altesItem)
+          expect(einzeln.current).not.toBe(altesEinzel)
+          // Veroeffentlichte Werte sind unveraenderlich: die alten zeigen den alten Stand.
+          expect(titel(altesItem)).toBe("alt")
+          expect(titel(altesEinzel)).toBe("alt")
+        })
+      })
+
+      it("a pure loaded change is reported (where an observable starts unloaded)", async () => {
+        if (harness.observesLive === false) return
+        await withConnector(async ({ connector }) => {
+          const observable = connector.observe({ type: unique("ct-loaded") })
+          if (observable.loaded !== false) return
+          let gemeldet = false
+          await new Promise<void>((resolve) => {
+            const stop = observable.subscribe(() => {
+              if (observable.loaded === false) return
+              gemeldet = true
+              stop()
+              resolve()
+            })
+            if (observable.loaded !== false) {
+              // Zwischen Lesen und Abo geladen: keine Meldung mehr zu erwarten.
+              gemeldet = true
+              stop()
+              resolve()
+            }
+          })
+          expect(gemeldet).toBe(true)
         })
       })
     })

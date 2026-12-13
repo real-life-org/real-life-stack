@@ -97,7 +97,7 @@ Regeln:
 4. Hooks übersetzen Observables in React State; `isLoading` leitet sich aus `loaded` ab, nicht aus „Liste leer".
 5. UI-Flächen sprechen den Connector nicht direkt an, wenn ein Hook existiert.
 6. Reaktive Detailregeln stehen in [reaktivitaet.md](reaktivitaet.md).
-7. `current` MUSS zwischen zwei Änderungen dieselbe Referenz liefern, auch bei einer Projektion über einem anderen Observable. Jede Änderung des Werts oder von `loaded` MUSS den Beobachtern gemeldet werden.
+7. `current` MUSS zwischen zwei Änderungen dieselbe Referenz liefern, auch bei einer Projektion über einem anderen Observable. Ein veröffentlichter Wert ist unveränderlich: Eine Änderung ersetzt den Wert, bei einer Liste die Liste und jedes geänderte Item durch ein neues Objekt; ein unverändertes Item DARF sein Objekt behalten. Jede Änderung des Werts oder von `loaded` MUSS den Beobachtern gemeldet werden. Mehrere Änderungen DÜRFEN zu einer Meldung gebündelt werden: Ein Beobachter erfährt, dass sich etwas geändert hat, und liest dann `current`; eine Meldung je Zwischenstand ist nicht verlangt.
 
 ### Readiness vs. Sync
 

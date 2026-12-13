@@ -46,6 +46,9 @@ function handle(value = doc()) {
 }
 
 describeDataInterfaceContract("WotConnector", {
+  // Live-Meldungen braucht die volle Replikations-Laufzeit; die Meldungsfaelle
+  // der Referenzstabilitaet stehen in den connector-eigenen Reaktivitaetstests.
+  observesLive: false,
   async makeConnector() {
     const identity = await makeIdentity()
     const current = handle()
