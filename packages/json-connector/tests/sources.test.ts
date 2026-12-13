@@ -3,6 +3,7 @@ import type { Item } from "@real-life/data-interface"
 import { JsonConnector } from "../src/json-connector"
 import type { JsonSource } from "../src/document"
 import { FakeHttp, json, settle } from "./fake-http"
+import { Model } from "./model"
 
 function item(id: string, data: Record<string, unknown> = {}): Item {
   return { id, type: "note", createdAt: "2026-11-19T00:00:00Z", createdBy: "lab", data: { title: id, ...data } }
@@ -250,7 +251,7 @@ describe("collisions", () => {
     expect(c.observeSourceStatus().current[1].state).toBe("ok")
   })
 
-  it("a source displaced on first load keeps its newest document waiting, not an older one", async () => {
+  it("a source pushed out on first load gets its own conflict-free state back once the id is free (review #664)", async () => {
     const c = connect([{ id: "a" }, { id: "b" }, { id: "c" }])
     await c.init()
     http.reply(url("b"), json(doc(["b1"])))
@@ -259,6 +260,8 @@ describe("collisions", () => {
     let done = c.refresh("b")
     http.reply(url("b"), json(doc(["b1", "c1"])))
     await done
+    await settle()
+    expect(picture(c).items).toEqual(["b:b1", "c:c1"])
     http.reply(url("a"), json(doc(["b1"])))
     await settle()
     expect(picture(c).items).toEqual(["a:b1", "c:c1"])
@@ -267,8 +270,96 @@ describe("collisions", () => {
     http.reply(url("a"), json(doc(["a1"])))
     await done
     await settle()
-    expect(picture(c).items).toEqual(["a:a1", "c:c1"])
-    expect(c.observeSourceStatus().current[1]).toMatchObject({ state: "failed", error: { kind: "collision", itemId: "c1", otherSource: "c" } })
+    expect(picture(c).items).toEqual(["a:a1", "b:b1", "c:c1"])
+    expect(c.observeSourceStatus().current[1]).toMatchObject({ state: "stale", error: { kind: "collision", itemId: "c1", otherSource: "c" } })
+  })
+
+  it("first load with chained conflicts of four sources: the same picture in all 24 arrival orders (review #664)", async () => {
+    const documents: Record<string, string[]> = { a: ["x"], b: ["x", "y"], c: ["y", "z"], d: ["z"] }
+    const seen = new Set<string>()
+    for (const order of permutations(["a", "b", "c", "d"])) {
+      http = new FakeHttp()
+      const c = connect([{ id: "a" }, { id: "b" }, { id: "c" }, { id: "d" }])
+      await c.init()
+      for (const id of order) {
+        http.reply(url(id), json(doc(documents[id])))
+        await settle()
+      }
+      const p = picture(c)
+      seen.add(JSON.stringify(p))
+      expect(p.items, order.join("")).toEqual(["a:x", "c:y", "c:z"])
+      expect(p.status.map((s) => s.state), order.join("")).toEqual(["ok", "failed", "ok", "failed"])
+      await c.dispose()
+    }
+    expect(seen.size).toBe(1)
+  })
+
+  it("first load with generated conflict patterns: every arrival order gives the picture of the model", async () => {
+    const ids = ["a", "b", "c", "d"]
+    const pick = random(11)
+    for (let pattern = 0; pattern < 25; pattern++) {
+      const documents: Record<string, string[]> = {}
+      for (const id of ids) {
+        const own = new Set([`${id}0`])
+        for (let k = pick(3); k > 0; k--) own.add(`p${pick(4)}`)
+        documents[id] = [...own]
+      }
+      const model = new Model(ids)
+      for (const id of ids) model.deliver(id, { ref: id, ids: documents[id] })
+      for (const order of permutations(ids)) {
+        http = new FakeHttp()
+        const c = connect(ids.map((id) => ({ id })))
+        await c.init()
+        for (const id of order) http.reply(url(id), json(doc(documents[id])))
+        await settle()
+        const p = picture(c)
+        const where = `${JSON.stringify(documents)} in order ${order.join("")}`
+        expect(p.items, where).toEqual(model.items())
+        expect(p.status.map((s) => s.state), where).toEqual(model.states())
+        await c.dispose()
+      }
+    }
+  })
+
+  it("after the first load, a change never takes a state from another source (generated sequences, against the model)", async () => {
+    const ids = ["a", "b", "c", "d"]
+    const pick = random(5)
+    for (let run = 0; run < 40; run++) {
+      http = new FakeHttp()
+      const model = new Model(ids)
+      const c = connect(ids.map((id) => ({ id })))
+      await c.init()
+      let n = 0
+      const next = (id: string) => {
+        const own = new Set([`${id}${pick(3)}`])
+        for (let k = pick(3); k > 0; k--) own.add(`p${pick(5)}`)
+        return { ref: String(n++), ids: [...own] }
+      }
+      for (const id of ids) {
+        const d = next(id)
+        http.reply(url(id), json(doc(d.ids)))
+        model.deliver(id, d)
+      }
+      await settle()
+      for (let step = 0; step < 8; step++) {
+        const id = ids[pick(ids.length)]
+        const d = next(id)
+        const before = model.views()
+        const done = c.refresh(id)
+        http.reply(url(id), json(doc(d.ids)))
+        await done
+        await settle()
+        model.deliver(id, d)
+        const after = model.views()
+        after.forEach((v, i) => {
+          if (ids[i] !== id && v.shown !== before[i].shown) expect(v.shown, `run ${run} step ${step}`).toBe(v.latest)
+        })
+        const p = picture(c)
+        expect(p.items, `run ${run} step ${step}`).toEqual(model.items())
+        expect(p.status.map((s) => s.state), `run ${run} step ${step}`).toEqual(model.states())
+      }
+      await c.dispose()
+    }
   })
 
   it("the same user in two sources is fine; with different content it is a collision", async () => {
@@ -288,6 +379,15 @@ describe("collisions", () => {
     expect(c.observeSourceStatus().current[1]).toMatchObject({ state: "stale", error: { kind: "collision", itemId: "lab", otherSource: "a" } })
   })
 })
+
+/** A small seeded generator, so a failing run can be replayed. */
+function random(seed: number) {
+  let state = seed >>> 0
+  return (n: number) => {
+    state = (state * 1_664_525 + 1_013_904_223) >>> 0
+    return state % n
+  }
+}
 
 function permutations<T>(values: T[]): T[][] {
   if (values.length <= 1) return [values]

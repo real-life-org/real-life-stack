@@ -54,10 +54,12 @@ Regeln:
 ## Ids und Kollisionen
 
 1. Ids der Quellen eines Connectors MÜSSEN eindeutig sein. Item-Ids MÜSSEN über alle Quellen eines Connectors verschieden sein; das zu sichern ist Sache der Erzeuger.
-2. Bringt ein Dokument eine Item-Id, die eine andere Quelle in ihrem geltenden Stand hält, oder eine Nutzer-Id mit anderem Inhalt als dort, MUSS es als Ganzes zurückgewiesen werden (Fehler `collision`, mit Id und anderer Quelle). Die Quelle behält ihren letzten Stand.
-3. Beim ersten Versuch einer Quelle entscheidet die Reihenfolge der Konfiguration: Kollidiert ihr Dokument nur mit Quellen, die später konfiguriert sind, gilt es, und deren Stand weicht zurück. So zeigt das erste Laden in jeder Ankunftsreihenfolge dasselbe Bild.
-4. Ein zurückgewiesenes Dokument wartet. Nach jeder Änderung eines anderen Stands MUSS der Connector die wartenden Dokumente in der Reihenfolge der Konfiguration neu prüfen; fällt der Konflikt weg, gilt es, ohne dass die Quelle neu abgefragt wird. Ein neueres Dokument derselben Quelle ersetzt das wartende.
-5. Eine Antwort 304 bestätigt den geltenden Stand der Quelle; ein wartendes Dokument ist dann veraltet und entfällt.
+2. Je Quelle hält der Connector zwei Dokumente: den Stand, den sie zuletzt gezeigt hat (gehaltener Stand), und ihr neuestes gültiges Dokument.
+3. Was gilt, MUSS nach jeder Antwort neu und allein aus diesen beiden Dokumenten jeder Quelle berechnet werden, in der Reihenfolge der Konfiguration: Für jede Quelle gilt ihr neuestes Dokument, sonst ihr gehaltener Stand, sonst nichts. Ein Dokument gilt nur, wenn es keine Item-Id einer zuvor gewählten Quelle bringt und keine Nutzer-Id mit anderem Inhalt als dort.
+4. Was spätere Quellen zeigen, sperrt ebenso: eine Änderung (ein Dokument, das nicht der gehaltene Stand ist) immer, jedes Dokument, sobald jede Quelle ihren ersten Versuch beendet hat. Bis dahin gilt ein unveränderter Stand nach der Reihenfolge der Konfiguration. Die Rechnung wird wiederholt, bis das Bild gleich bleibt.
+5. Daraus folgt: Das erste Laden zeigt in jeder Ankunftsreihenfolge dasselbe Bild. Danach nimmt eine Änderung keiner anderen Quelle, was sie zeigt. Eine Quelle, deren neuestes Dokument nicht gilt, zeigt ihren gehaltenen Stand, sobald der frei ist, und ihr neuestes Dokument, sobald der Konflikt wegfällt, ohne neu abgefragt zu werden.
+6. Gilt das neueste Dokument einer Quelle nicht, meldet sie den Fehler `collision` mit der Id und der Quelle, die sie hält.
+7. Eine Antwort 304 bestätigt den gehaltenen Stand; ein neueres Dokument der Quelle ist dann veraltet und entfällt.
 
 ## Fehler
 

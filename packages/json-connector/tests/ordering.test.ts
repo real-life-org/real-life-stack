@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { Item } from "@real-life/data-interface"
 import { JsonConnector, type JsonConnectorOptions } from "../src/json-connector"
 import { FakeHttp, json, settle, type Reply } from "./fake-http"
+import { Model } from "./model"
 
 // Timers and the clock are fake; setImmediate and microtasks stay real, so
 // `settle()` lets answers and notifications run without moving time.
@@ -224,8 +225,10 @@ describe("further orders (design, section 9.11)", () => {
     http.reply(URL_A, json(doc(item("one"))))
     await settle()
     expect(calls).toEqual([])
-    expect(all.current).toEqual([])
-    expect(all.loaded).toBe(false)
+    // Both views took the state before the first call; after dispose it stays.
+    const shown = all.current
+    await settle()
+    expect(all.current).toBe(shown)
   })
 
   it("a later subscriber of the same observable is not told after an earlier one disposed", async () => {
@@ -255,6 +258,54 @@ describe("further orders (design, section 9.11)", () => {
     expect(states).toEqual(["ok"])
     expect(itemCalls).toEqual([])
     expect((await c.getItems())[0]).toBe(one)
+  })
+})
+
+describe("notifying several views (review #664)", () => {
+  it("in a callback of one view every other active view already shows the same state", async () => {
+    const c = connect()
+    await c.init()
+    const list = c.observe({})
+    const detail = c.observeItem("x")
+    const seen: unknown[] = []
+    list.subscribe((v) => seen.push([v.map((i) => i.id), detail.current?.id ?? null, detail.loaded]))
+    detail.subscribe(() => {})
+    http.reply(URL_A, json(doc(item("x"))))
+    await settle()
+    expect(seen).toEqual([[["x"], "x", true]])
+    expect(detail.current?.id).toBe("x")
+  })
+
+  it("a subscriber removed by an earlier callback of the same change is not called", async () => {
+    const c = connect()
+    await c.init()
+    const list = c.observe({})
+    const calls: string[] = []
+    let stopSecond = () => {}
+    list.subscribe(() => { calls.push("first"); stopSecond() })
+    stopSecond = list.subscribe(() => calls.push("second"))
+    http.reply(URL_A, json(doc(item("x"))))
+    await settle()
+    expect(calls).toEqual(["first"])
+  })
+
+  it("dispose in a callback: no further call, and no view changes afterwards, also not on a later read", async () => {
+    const c = connect()
+    await c.init()
+    const status = c.observeSourceStatus()
+    const list = c.observe({})
+    const calls: unknown[] = []
+    status.subscribe(() => { void c.dispose() })
+    const stop = list.subscribe((v) => calls.push(v))
+    const before = { current: list.current, loaded: list.loaded }
+    http.reply(URL_A, json(doc(item("x"))))
+    await settle()
+    expect(calls).toEqual([])
+    const during = { current: list.current, loaded: list.loaded }
+    stop()
+    expect(list.current).toBe(during.current)
+    expect(list.loaded).toBe(during.loaded)
+    expect(before.loaded).toBe(false)
   })
 })
 
@@ -362,7 +413,7 @@ describe("conditional requests", () => {
   })
 })
 
-describe("every order of requests, answers, timeouts and dispose", () => {
+describe("every order of requests, answers, timeouts and dispose, against the model", () => {
   /** A small seeded generator, so a failing walk can be replayed. */
   function random(seed: number) {
     let state = seed >>> 0
@@ -372,57 +423,86 @@ describe("every order of requests, answers, timeouts and dispose", () => {
     }
   }
 
-  it("never shows an older state, never runs two requests, never changes after dispose", async () => {
-    for (let seed = 1; seed <= 150; seed++) {
+  const IDS = ["a", "b", "c"]
+  const urlOf = (id: string) => `/data/${id}.json`
+
+  it("shows what the model says after every quiet point, tells only changes, and nothing after dispose", async () => {
+    for (let seed = 1; seed <= 120; seed++) {
       http = new FakeHttp()
       const pick = random(seed)
-      const c = connect({ timeoutMs: 1_000 })
-      const seen: number[] = []
-      const version = () => {
-        const shown = c.observe({}).current[0]
-        return shown ? Number(shown.id.slice(1)) : -1
-      }
-      c.observe({}).subscribe((v) => seen.push(v[0] ? Number(v[0].id.slice(1)) : -1))
+      const model = new Model(IDS)
+      const c = connect({ timeoutMs: 1_000, sources: IDS.map((id) => ({ id, url: urlOf(id) })) })
+      const told: string[] = []
+      const all = c.observe({})
+      all.subscribe((v) => told.push(`${all.loaded}|${v.map((i) => `${i._source}:${i.id}`).join(",")}`))
       await c.init()
-      let disposedAt: { version: number; requests: number; seen: number } | null = null
-      let last = -1
-      for (let step = 0; step < 25; step++) {
-        const open = http.requests.filter((r) => !r.answered)
-        switch (pick(disposedAt ? 4 : 5)) {
+      let disposed: { items: string; told: number; requests: number } | null = null
+      let n = 0
+      const sourceOf = (url: string) => IDS.find((id) => urlOf(id) === url)!
+      const live = () => http.requests.filter((r) => !r.answered && !r.signal?.aborted)
+      const where = (step: number) => `seed ${seed}, step ${step}`
+
+      for (let step = 0; step < 30; step++) {
+        switch (pick(disposed ? 4 : 6)) {
           case 0:
-            void c.refresh()
+            void c.refresh(IDS[pick(IDS.length)])
             break
           case 1: {
+            const open = live()
             if (open.length === 0) break
             const request = open[pick(open.length)]
-            const index = http.requests.indexOf(request)
-            http.replyTo(request, pick(4) === 0 ? new TypeError("offline") : json(doc(item(`v${index}`))))
+            const source = sourceOf(request.url)
+            if (pick(4) === 0) {
+              // Broken JSON: the same way through the body as a document, so
+              // answers commit in the order they are given.
+              http.replyTo(request, { status: 200, body: "{broken" })
+              if (!disposed) model.fail(source)
+            } else {
+              const ids = new Set([`${source}${pick(2)}`])
+              for (let k = pick(3); k > 0; k--) ids.add(`p${pick(4)}`)
+              const d = { ref: String(n++), ids: [...ids] }
+              http.replyTo(request, json(doc(...d.ids.map((id) => item(id)))))
+              if (!disposed) model.deliver(source, d)
+            }
             break
           }
-          case 2:
-            await vi.advanceTimersByTimeAsync(1_000)
+          case 2: {
+            // Microtasks run only partly: answers and notifications stay half-way.
+            for (let k = pick(8); k > 0; k--) await Promise.resolve()
             break
-          case 3:
+          }
+          case 3: {
             await settle()
+            const waiting = live()
+            await vi.advanceTimersByTimeAsync(1_000)
+            await settle()
+            if (!disposed) for (const r of waiting) model.fail(sourceOf(r.url))
             break
-          case 4:
+          }
+          case 4: {
+            await settle()
+            const items = c.observe({}).current.map((i) => `${i._source}:${i.id}`)
+            if (disposed) {
+              expect(items.join(","), where(step)).toBe(disposed.items)
+              expect(told.length, where(step)).toBe(disposed.told)
+              expect(http.requests.length, where(step)).toBe(disposed.requests)
+              break
+            }
+            expect(items, where(step)).toEqual(model.items())
+            expect(c.observeSourceStatus().current.map((st) => st.state), where(step)).toEqual(model.states())
+            if (told.length > 0) expect(told[told.length - 1].split("|")[1], where(step)).toBe(model.items().join(","))
+            break
+          }
+          case 5:
+            await settle()
             await c.dispose()
-            disposedAt = { version: version(), requests: http.requests.length, seen: seen.length }
+            disposed = { items: c.observe({}).current.map((i) => `${i._source}:${i.id}`).join(","), told: told.length, requests: http.requests.length }
             break
         }
-        await settle()
-        const now = version()
-        expect(now, `seed ${seed}, step ${step}: the shown state went back`).toBeGreaterThanOrEqual(last)
-        last = now
-        const owned = http.requests.filter((r) => !r.answered && !r.signal?.aborted)
-        expect(owned.length, `seed ${seed}, step ${step}: two requests at once`).toBeLessThanOrEqual(1)
-        if (disposedAt) {
-          expect(now, `seed ${seed}: changed after dispose`).toBe(disposedAt.version)
-          expect(http.requests.length).toBe(disposedAt.requests)
-          expect(seen.length).toBe(disposedAt.seen)
-        }
+        const owned = IDS.map((id) => live().filter((r) => r.url === urlOf(id)).length)
+        expect(Math.max(...owned), `${where(step)}: two requests of one source`).toBeLessThanOrEqual(1)
       }
-      for (let i = 1; i < seen.length; i++) expect(seen[i], `seed ${seed}: told without a change`).not.toBe(seen[i - 1])
+      for (let i = 1; i < told.length; i++) expect(told[i], `seed ${seed}: told without a change`).not.toBe(told[i - 1])
       await c.dispose()
     }
   })

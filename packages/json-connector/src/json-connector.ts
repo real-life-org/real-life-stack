@@ -31,15 +31,23 @@ export interface JsonConnectorOptions {
 const DEFAULT_MAX_BYTES = 5 * 1024 * 1024
 const DEFAULT_TIMEOUT_MS = 15_000
 
-/** A document of one source, prepared to become its state. */
-interface Prepared {
+/** A checked document as it came, before its items are frozen. */
+interface Checked {
   checked: CheckedDocument
   /** Canonical JSON of every item, by id: equal content keeps the object. */
   keys: Map<string, string>
   /** Canonical JSON of every user, by id: the same user in two sources must agree. */
   userKeys: Map<string, string>
-  /** ETag and Last-Modified of the response; sent again only once this document is the state. */
+  /** ETag and Last-Modified of the response; sent again only once this document was shown. */
   validators: Validators
+}
+
+/** A checked document of one source with its frozen items, ready to show. */
+interface Prepared extends Checked {
+  items: Item[]
+  users: User[]
+  /** When this document was first shown. */
+  takenAt?: string
 }
 
 interface Validators {
@@ -47,36 +55,36 @@ interface Validators {
   lastModified?: string
 }
 
-/** The state of one source: checked, frozen, ready to show. */
-interface Held {
-  prepared: Prepared
-  items: Item[]
-  users: User[]
-}
-
-/** Another source's state that holds an id a document brings. */
+/** What keeps a document from applying: an id another source holds. */
 interface Conflict {
   other: Runtime
   id: string
 }
 
+type Claims = { items: Map<string, Runtime>; users: Map<string, { key: string; owner: Runtime }> }
+
 type Outcome =
-  | { kind: "document"; prepared: Prepared }
+  | { kind: "document"; document: Checked }
   | { kind: "not-modified" }
   | { kind: "error"; error: SourceError }
 
 interface Runtime {
-  /** Place in the configuration: decides collisions on first load. */
-  readonly index: number
   readonly id: string
   readonly url: string
   readonly transform: ((raw: unknown) => unknown) | undefined
   readonly intervalMs: number | undefined
   /** The next interval request, while one is planned. */
   timer: ReturnType<typeof setTimeout> | null
-  held: Held | null
-  /** A newer checked document that was rejected for a collision; applies once the conflict is gone. */
-  candidate: Prepared | null
+  /** The last document this source showed. */
+  held: Prepared | null
+  /** The newest valid document of this source. */
+  latest: Prepared | null
+  /** What it shows now: the outcome of #resolve. */
+  shown: Prepared | null
+  /** The error of the last attempt, while it is the last word. */
+  lastError: SourceError | null
+  /** Why `latest` does not apply, if it does not. */
+  collision: SourceError | null
   /** The one open request; a further load joins it. */
   inflight: { controller: AbortController; done: Promise<void> } | null
   firstSettled: boolean
@@ -87,7 +95,12 @@ interface Runtime {
 }
 
 interface LiveQuery {
-  publish(): void
+  /** Phase one of a notification: take the new state; true when it changed. */
+  update(): boolean
+  /** Phase two: tell the subscribers that are still subscribed. */
+  notify(): void
+  /** Drop every subscriber (dispose). */
+  release(): void
 }
 
 /**
@@ -118,15 +131,17 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     const injected = options.fetch
     if (injected !== undefined && typeof injected !== "function") throw new TypeError("fetch is not a function")
     this.#fetch = injected ?? ((input, init) => globalThis.fetch(input, init))
-    this.#sources = sources.map((source, index) => {
+    this.#sources = sources.map((source) => {
       let settleFirst = () => {}
       const firstAttempt = new Promise<void>((resolve) => { settleFirst = resolve })
       return {
         ...source,
-        index,
         timer: null,
         held: null,
-        candidate: null,
+        latest: null,
+        shown: null,
+        lastError: null,
+        collision: null,
         inflight: null,
         firstSettled: false,
         firstAttempt,
@@ -147,7 +162,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     for (const source of this.#sources) void this.#load(source)
   }
 
-  /** Aborts open requests; afterwards no observable changes any more. */
+  /** Aborts open requests; afterwards no observable changes or calls anyone any more. */
   async dispose(): Promise<void> {
     if (this.#disposed) return
     this.#disposed = true
@@ -159,6 +174,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     }
     this.#stopWatchingVisibility?.()
     this.#stopWatchingVisibility = null
+    for (const query of this.#live) query.release()
     this.#live.clear()
   }
 
@@ -217,7 +233,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
 
   // --- Status (package API, not a capability) ---
 
-  /** One status per source, in the order of the configuration. */
+  /** One status per source, in the order of the configuration. Always loaded. */
   observeSourceStatus(): Observable<SourceStatus[]> {
     return this.#query(() => this.#sources.map((s) => s.status), () => true)
   }
@@ -277,7 +293,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
   async #request(source: Runtime, signal: AbortSignal): Promise<Outcome> {
     let response: Response
     try {
-      response = await this.#fetch(source.url, { signal, headers: conditionalHeaders(source.held?.prepared.validators) })
+      response = await this.#fetch(source.url, { signal, headers: conditionalHeaders(source.held?.validators) })
     } catch (cause) {
       return failure("network", `request failed: ${describe(cause)}`)
     }
@@ -309,7 +325,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     if (!checked.ok) return { kind: "error", error: checked.error }
     const keys = new Map(checked.document.items.map((item) => [item.id, canonicalJson(item)]))
     const userKeys = new Map(checked.document.users.map((user) => [user.id, canonicalJson(user)]))
-    return { kind: "document", prepared: { checked: checked.document, keys, userKeys, validators: validatorsOf(response) } }
+    return { kind: "document", document: { checked: checked.document, keys, userKeys, validators: validatorsOf(response) } }
   }
 
   /**
@@ -320,111 +336,134 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
    */
   #commit(source: Runtime, outcome: Outcome): void {
     if (this.#disposed) return
+    // Whether the first load was over before this answer (#choose).
+    const settled = this.#allSettled()
     source.inflight = null
-    if (outcome.kind === "document") this.#offer(source, outcome.prepared, !source.firstSettled)
-    else if (outcome.kind === "not-modified") this.#confirm(source)
-    else this.#fail(source, outcome.error)
+    if (outcome.kind === "document") {
+      source.latest = this.#prepare(source, outcome.document)
+      source.lastError = null
+    } else if (outcome.kind === "not-modified") {
+      this.#confirm(source)
+    } else {
+      source.lastError = outcome.error
+    }
     if (!source.firstSettled) {
       source.firstSettled = true
       source.settleFirst()
     }
+    this.#resolve(settled)
     this.#changed()
   }
 
-  /**
-   * The collision rule (spec 13): a document that brings an id another
-   * source holds is rejected as a whole and waits as the candidate of its
-   * source, which keeps its last state. Only on its first attempt does a
-   * source earlier in the configuration win against later ones, so the
-   * first load gives the same picture in every arrival order. After every
-   * change the waiting candidates are tried again, in configuration order.
-   */
-  #offer(source: Runtime, prepared: Prepared, firstAttempt: boolean): void {
-    const conflicts = this.#conflicts(source, prepared)
-    if (conflicts.length === 0) {
-      this.#apply(source, prepared)
-    } else if (firstAttempt && conflicts.every((c) => c.other.index > source.index)) {
-      for (const { other } of conflicts) {
-        if (!other.held) continue
-        other.candidate ??= other.held.prepared
-        other.held = null
-      }
-      this.#apply(source, prepared)
-    } else {
-      source.candidate = prepared
+  /** Freezes the items of a document; an item with unchanged content keeps its object. */
+  #prepare(source: Runtime, document: Checked): Prepared {
+    const known = new Map<string, { key: string | undefined; item: Item }>()
+    for (const other of [source.held, source.latest, source.shown]) {
+      if (!other) continue
+      for (const item of other.items) known.set(item.id, { key: other.keys.get(item.id), item })
     }
-    for (let applied = true; applied;) {
-      applied = false
-      for (const waiting of this.#sources) {
-        if (waiting.candidate && this.#conflicts(waiting, waiting.candidate).length === 0) {
-          this.#apply(waiting, waiting.candidate)
-          applied = true
-        }
-      }
-    }
-    for (const waiting of this.#sources) {
-      if (!waiting.candidate) continue
-      const [first] = this.#conflicts(waiting, waiting.candidate)
-      this.#fail(waiting, {
-        kind: "collision",
-        message: `id ${first.id} is held by source ${first.other.id}`,
-        itemId: first.id,
-        otherSource: first.other.id,
-      })
-    }
-    this.#rebuild()
-  }
-
-  /** The held states of other sources that share an item id, or a user id with other content. */
-  #conflicts(source: Runtime, prepared: Prepared): Conflict[] {
-    const conflicts: Conflict[] = []
-    for (const id of prepared.keys.keys()) {
-      for (const other of this.#sources) {
-        if (other !== source && other.held?.prepared.keys.has(id)) conflicts.push({ other, id })
-      }
-    }
-    for (const [id, key] of prepared.userKeys) {
-      for (const other of this.#sources) {
-        const otherKey = other === source ? undefined : other.held?.prepared.userKeys.get(id)
-        if (otherKey !== undefined && otherKey !== key) conflicts.push({ other, id })
-      }
-    }
-    return conflicts
-  }
-
-  /** Makes a document the state of its source: frozen items with `_source`, unchanged items keep their object. */
-  #apply(source: Runtime, prepared: Prepared): void {
-    const previous = new Map((source.held?.items ?? []).map((item) => [item.id, item]))
-    const previousKeys = source.held?.prepared.keys
-    const items = prepared.checked.items.map((item) => {
-      const old = previous.get(item.id)
-      if (old && previousKeys?.get(item.id) === prepared.keys.get(item.id)) return old
+    const items = document.checked.items.map((item) => {
+      const old = known.get(item.id)
+      if (old && old.key === document.keys.get(item.id)) return old.item
       return deepFreeze(canonicalItem({ ...item, _source: source.id }))
     })
-    source.held = { prepared, items, users: prepared.checked.users.map((user) => deepFreeze({ ...user })) }
-    source.candidate = null
-    this.#setStatus(source, { id: source.id, state: "ok", lastGoodAt: new Date().toISOString() })
+    return { ...document, items, users: document.checked.users.map((user) => deepFreeze({ ...user })) }
   }
 
   /**
-   * A 304 answers the validators of the held state: that state is current.
-   * A document waiting for a collision is then older than the source and
-   * is dropped. Without a held state a 304 answers nothing we asked.
+   * A 304 answers the validators of the held state: that state is current,
+   * and a newer document that waits is outdated. Without a held state a
+   * 304 answers nothing we asked.
    */
   #confirm(source: Runtime): void {
     if (!source.held) {
-      this.#fail(source, { kind: "http", message: "HTTP status 304 without a state to confirm", httpStatus: 304 })
+      source.lastError = { kind: "http", message: "HTTP status 304 without a state to confirm", httpStatus: 304 }
       return
     }
-    source.candidate = null
-    const { lastGoodAt } = source.status
-    this.#setStatus(source, { id: source.id, state: "ok", ...(lastGoodAt ? { lastGoodAt } : {}) })
+    source.latest = source.held
+    source.lastError = null
   }
 
-  #fail(source: Runtime, error: SourceError): void {
-    const state = source.held ? "stale" : "failed"
-    const lastGoodAt = source.held ? source.status.lastGoodAt : undefined
-    this.#setStatus(source, { id: source.id, state, ...(lastGoodAt ? { lastGoodAt } : {}), error })
+  /**
+   * The picture (spec 13, "Ids und Kollisionen"), computed afresh after
+   * every answer from what each source holds and its newest document, in
+   * configuration order. Repeated until it stays the same, because what a
+   * later source shows can bar an earlier one.
+   */
+  #resolve(settled: boolean): void {
+    let view = this.#sources.map((s) => s.shown)
+    let blocks: (Conflict | null)[] = []
+    for (let round = 0; round <= this.#sources.length; round++) {
+      const next = this.#choose(view, settled)
+      const same = next.picks.every((pick, i) => pick === view[i])
+      view = next.picks
+      blocks = next.blocks
+      if (same) break
+    }
+    const now = new Date().toISOString()
+    this.#sources.forEach((source, i) => {
+      source.shown = view[i]
+      if (source.shown) {
+        source.held = source.shown
+        source.shown.takenAt ??= now
+      }
+      const block = blocks[i]
+      source.collision = source.latest && source.shown !== source.latest && block
+        ? { kind: "collision", message: `id ${block.id} is held by source ${block.other.id}`, itemId: block.id, otherSource: block.other.id }
+        : null
+      this.#updateStatus(source)
+    })
+    this.#rebuild()
+  }
+
+  /**
+   * One round of the choice. For each source its newest document, else
+   * its held one, applies when it collides with nothing chosen before it
+   * and is not barred by what a later source showed in the previous round.
+   * A change (a document other than the held one) is always barred that
+   * way; once every source ended its first attempt, every document is.
+   * Before that, an unchanged state wins by configuration order, so the
+   * first load does not depend on the order of arrival.
+   */
+  #choose(previous: (Prepared | null)[], settled: boolean): { picks: (Prepared | null)[]; blocks: (Conflict | null)[] } {
+    const chosen: Claims = { items: new Map(), users: new Map() }
+    const picks: (Prepared | null)[] = []
+    const blocks: (Conflict | null)[] = []
+    this.#sources.forEach((source, index) => {
+      const later: Claims = { items: new Map(), users: new Map() }
+      for (let i = this.#sources.length - 1; i > index; i--) claim(later, previous[i], this.#sources[i])
+      let pick: Prepared | null = null
+      let block: Conflict | null = null
+      for (const doc of source.latest === source.held ? [source.latest] : [source.latest, source.held]) {
+        if (!doc) continue
+        const barred = settled || (source.held !== null && doc !== source.held)
+        const conflict = firstConflict(doc, chosen) ?? (barred ? firstConflict(doc, later) : null)
+        if (!conflict) {
+          pick = doc
+          break
+        }
+        if (doc === source.latest) block = conflict
+      }
+      claim(chosen, pick, source)
+      picks.push(pick)
+      blocks.push(block)
+    })
+    return { picks, blocks }
+  }
+
+  #updateStatus(source: Runtime): void {
+    if (!source.firstSettled) {
+      this.#setStatus(source, { id: source.id, state: "loading" })
+      return
+    }
+    const error = source.lastError ?? source.collision
+    const lastGoodAt = source.shown?.takenAt
+    this.#setStatus(source, {
+      id: source.id,
+      state: source.shown ? (error ? "stale" : "ok") : "failed",
+      ...(lastGoodAt ? { lastGoodAt } : {}),
+      ...(error ? { error } : {}),
+    })
   }
 
   /** Replaces the status object only when something differs, and warns once per new error. */
@@ -445,12 +484,12 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     const byId = new Map<string, Item>()
     const users = new Map<string, User>()
     for (const source of this.#sources) {
-      if (!source.held) continue
-      for (const item of source.held.items) {
+      if (!source.shown) continue
+      for (const item of source.shown.items) {
         items.push(item)
         byId.set(item.id, item)
       }
-      for (const user of source.held.users) if (!users.has(user.id)) users.set(user.id, user)
+      for (const user of source.shown.users) if (!users.has(user.id)) users.set(user.id, user)
     }
     this.#items = items
     this.#byId = byId
@@ -486,7 +525,11 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     this.#flushScheduled = true
     queueMicrotask(() => {
       this.#flushScheduled = false
-      for (const query of [...this.#live]) query.publish()
+      if (this.#disposed) return
+      // Two phases: every active view takes the new state before anyone is
+      // told, so a callback never sees two views at different states.
+      const changed = [...this.#live].filter((query) => query.update())
+      for (const query of changed) query.notify()
     })
   }
 
@@ -494,15 +537,16 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
    * An observable that is kept up to date only while someone subscribes.
    * Without subscribers it is released and catches up when it is read or
    * subscribed again; a value and the `loaded` flag change in one step, so
-   * a subscriber is told once.
+   * a subscriber is told once. After dispose the state stays as it is.
    */
   #query<T>(compute: () => T, isLoaded: () => boolean): Observable<T> {
     const connector = this
-    const subscribers = new Set<(value: T) => void>()
+    const subscriptions = new Set<{ callback: (value: T) => void }>()
     let value = compute()
     let loaded = isLoaded()
     let seen = this.#version
     const update = (): boolean => {
+      if (seen === connector.#version) return false
       seen = connector.#version
       const nextValue = compute()
       const nextLoaded = isLoaded()
@@ -513,20 +557,24 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
       return changed
     }
     const catchUp = () => {
-      if (subscribers.size === 0 && seen !== connector.#version) update()
+      if (subscriptions.size === 0) update()
     }
     const query: LiveQuery = {
-      publish() {
-        // A subscriber may dispose the connector while a change is told.
-        if (connector.#disposed || seen === connector.#version || !update()) return
-        for (const subscriber of [...subscribers]) {
+      update,
+      notify() {
+        for (const subscription of [...subscriptions]) {
+          // A callback may dispose the connector or remove a later subscriber.
           if (connector.#disposed) return
+          if (!subscriptions.has(subscription)) continue
           try {
-            subscriber(value)
+            subscription.callback(value)
           } catch (error) {
             console.error("[json-connector] a subscriber threw", error)
           }
         }
+      },
+      release() {
+        subscriptions.clear()
       },
     }
     return {
@@ -540,21 +588,39 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
       },
       subscribe(callback: (value: T) => void): Unsubscribe {
         if (connector.#disposed) return () => {}
-        subscribers.add(callback)
-        if (subscribers.size === 1) {
+        const subscription = { callback }
+        subscriptions.add(subscription)
+        if (subscriptions.size === 1) {
           connector.#live.add(query)
           if (seen !== connector.#version) connector.#changed()
         }
-        let active = true
         return () => {
-          if (!active) return
-          active = false
-          subscribers.delete(callback)
-          if (subscribers.size === 0) connector.#live.delete(query)
+          if (!subscriptions.delete(subscription)) return
+          if (subscriptions.size === 0) connector.#live.delete(query)
         }
       },
     }
   }
+}
+
+/** Adds the ids of a document to the claims. */
+function claim(claims: Claims, doc: Prepared | null, owner: Runtime): void {
+  if (!doc) return
+  for (const id of doc.keys.keys()) claims.items.set(id, owner)
+  for (const [id, key] of doc.userKeys) claims.users.set(id, { key, owner })
+}
+
+/** The first id of a document that the claims hold: an item id, or a user id with other content. */
+function firstConflict(doc: Prepared, claims: Claims): Conflict | null {
+  for (const id of doc.keys.keys()) {
+    const other = claims.items.get(id)
+    if (other) return { other, id }
+  }
+  for (const [id, key] of doc.userKeys) {
+    const other = claims.users.get(id)
+    if (other && other.key !== key) return { other: other.owner, id }
+  }
+  return null
 }
 
 // --- Configuration ---
