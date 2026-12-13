@@ -810,6 +810,50 @@ describe("init() never leaves a waiting getter without an end (issue #673)", () 
   })
 })
 
+describe("watching the page cannot be set up (review #664, round 9)", () => {
+  it("addEventListener throws and the page is hidden at the first tick: the interval runs without watching, once warned", async () => {
+    const page = Object.assign(new EventTarget(), { visibilityState: "visible" as DocumentVisibilityState })
+    page.addEventListener = () => { throw new Error("no events here") }
+    vi.stubGlobal("document", page)
+    const warnings: unknown[] = []
+    vi.mocked(console.warn).mockImplementation((message) => { warnings.push(message) })
+    const c = connect({ sources: [{ id: "a", url: URL_A, intervalMs: 10_000 }] })
+    const items = c.getItems()
+    await c.init()
+    http.reply(URL_A, json(doc(item("one"))))
+    await expect(items).resolves.toHaveLength(1)
+    page.visibilityState = "hidden"
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(http.requests).toHaveLength(2)
+    http.reply(URL_A, json(doc(item("one"))))
+    await settle()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(http.requests).toHaveLength(3)
+    expect(warnings.filter((w) => String(w).includes("visibility"))).toHaveLength(1)
+  })
+
+  it("reading the global document throws: init resolves, the getter ends, the interval runs, once warned", async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, "document")
+    Object.defineProperty(globalThis, "document", { configurable: true, get() { throw new Error("no document") } })
+    const warnings: unknown[] = []
+    vi.mocked(console.warn).mockImplementation((message) => { warnings.push(message) })
+    try {
+      const c = connect({ sources: [{ id: "a", url: URL_A, intervalMs: 10_000 }] })
+      const items = c.getItems()
+      await expect(c.init()).resolves.toBeUndefined()
+      http.reply(URL_A, json(doc(item("one"))))
+      await expect(items).resolves.toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(http.requests).toHaveLength(2)
+      expect(warnings.filter((w) => String(w).includes("visibility"))).toHaveLength(1)
+      await c.dispose()
+    } finally {
+      if (descriptor) Object.defineProperty(globalThis, "document", descriptor)
+      else delete (globalThis as { document?: unknown }).document
+    }
+  })
+})
+
 describe("interval and timeout", () => {
   it("without intervalMs a source loads once and then only on refresh()", async () => {
     const c = connect()

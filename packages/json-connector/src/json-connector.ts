@@ -135,6 +135,8 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
    */
   #afterwards: { step: () => void; afterDispose: boolean }[] = []
   #stopWatchingVisibility: (() => void) | null = null
+  /** Whether the page's visibility is watched; without it the interval runs regardless. */
+  #watchingVisibility = false
   /** Whether the first picture is drawn (spec 13: nothing shows before). */
   #pictured = false
   #settlePicture = () => {}
@@ -312,32 +314,41 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     source.timer = setTimeout(() => {
       source.timer = null
       // A hidden page rests; becoming visible asks at once (#watchVisibility).
-      if (!pageHidden()) void this.#load(source)
+      if (!(this.#watchingVisibility && pageHidden())) void this.#load(source)
     }, source.intervalMs)
   }
 
   /**
-   * Listens for the page becoming visible. A page that cannot be watched
-   * (a document without working events) does not stop init(): the
-   * interval then simply runs on.
+   * Listens for the page becoming visible. Setting that up touches the
+   * page (the global document, its listener); if any of it fails, init()
+   * goes on, the interval runs without checking visibility, and one
+   * warning says so. Otherwise a hidden page could stop the interval with
+   * nothing to wake it.
    */
   #watchVisibility(): void {
-    if (typeof document === "undefined" || !this.#sources.some((s) => s.intervalMs !== undefined)) return
-    const page = document
-    const onChange = () => {
-      if (this.#disposed || pageHidden()) return
-      for (const source of this.#sources) if (source.intervalMs !== undefined) void this.#load(source)
-    }
+    if (!this.#sources.some((s) => s.intervalMs !== undefined)) return
     try {
+      if (typeof document === "undefined") return
+      const page = document
+      const onChange = () => {
+        if (this.#disposed || pageHidden()) return
+        for (const source of this.#sources) if (source.intervalMs !== undefined) void this.#load(source)
+      }
       page.addEventListener("visibilitychange", onChange)
+      this.#watchingVisibility = true
+      this.#stopWatchingVisibility = () => {
+        try {
+          page.removeEventListener("visibilitychange", onChange)
+        } catch {
+          // Nothing to release then.
+        }
+      }
     } catch {
-      return
-    }
-    this.#stopWatchingVisibility = () => {
+      this.#watchingVisibility = false
       try {
-        page.removeEventListener("visibilitychange", onChange)
+        console.warn("[json-connector] cannot watch page visibility; the interval runs without it")
       } catch {
-        // Nothing to release then.
+        // A broken logger changes nothing here.
       }
     }
   }
