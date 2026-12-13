@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, startTransition } from "react"
-import type { ClaimVerdict, DataInterface, Item, RelationRecord, User, VoteRecord, VoteValue } from "@real-life/data-interface"
+import type { ClaimVerdict, DataInterface, Item, RelationRecord, User, VoteValue } from "@real-life/data-interface"
 import {
   VOTE_PREDICATE,
   partitionVotesByContent,
@@ -41,6 +41,7 @@ function verdictKey(record: RelationRecord): string | null {
 const EMPTY_VERDICTS: ReadonlyMap<string, ClaimVerdict> = new Map()
 const NO_RECORDS: RelationRecord[] = []
 const NO_VOTE_USERS: VoteUser[] = []
+const NO_NAMES: ReadonlyMap<string, { displayName: string; avatarUrl?: string }> = new Map()
 
 /**
  * Which of those are cryptographically covered?
@@ -56,22 +57,35 @@ export function useVerifiedRelationRecords(records: RelationRecord[]): RelationR
 }
 
 /**
- * Wie {@link useVerifiedRelationRecords}, dazu `pending`: Die Urteile fuer
- * GENAU diesen Stand (`records`) und diesen Connector stehen noch aus. Die
- * Pruefung haengt am stabilen Stand — ohne neuen Stand der Quelle laeuft sie
- * nicht erneut; ein Ergebnis fuer einen anderen Stand macht `pending` nicht
- * falsch.
+ * Wie {@link useVerifiedRelationRecords}, dazu der Pruefstand:
+ * - `firstRead`: fuer diesen Connector liegt noch KEIN Urteil vor (erstes
+ *   Lesen) — es ist noch nichts bekannt.
+ * - `unverified(record)`: fuer genau diesen Datensatz steht das Urteil aus
+ *   (laufende Nachpruefung neuer Datensaetze).
+ * Die Pruefung haengt am stabilen Stand (`records`); ohne neuen Stand der
+ * Quelle laeuft sie nicht erneut. Urteile gelten nur fuer den Connector, der
+ * sie gefaellt hat, und haengen am Inhalt des Datensatzes (`verdictKey`).
  */
-function useRecordVerification(records: RelationRecord[]): { verified: RelationRecord[]; pending: boolean } {
+function useRecordVerification(records: RelationRecord[]): {
+  verified: RelationRecord[]
+  firstRead: boolean
+  unverified: (record: RelationRecord) => boolean
+} {
   const connector = useConnector()
   const canVerify = hasClaimVerification(connector)
   // Verdicts are bound to the CONNECTOR INSTANCE (verification epoch): a
   // connector switch must not let the previous instance's verdicts count
   // for even one frame — the pair is read synchronously below.
-  const [state, setState] = useState<{ source: DataInterface | null; records: RelationRecord[] | null; verdicts: ReadonlyMap<string, ClaimVerdict> }>({ source: null, records: null, verdicts: EMPTY_VERDICTS })
+  const [state, setState] = useState<{ source: DataInterface | null; verdicts: ReadonlyMap<string, ClaimVerdict> }>({ source: null, verdicts: EMPTY_VERDICTS })
 
   useEffect(() => {
-    if (!canVerify || records.length === 0) return
+    if (!canVerify) return
+    if (records.length === 0) {
+      // Ein leerer Stand ist bekannt: das erste Lesen ist vorbei. Ohne
+      // Aenderung bleibt der State derselbe (kein zusaetzlicher Commit).
+      setState((prev) => (prev.source === connector ? prev : { source: connector, verdicts: EMPTY_VERDICTS }))
+      return
+    }
     let cancelled = false
     ;(async () => {
       const entries: Array<readonly [string, ClaimVerdict]> = []
@@ -87,24 +101,32 @@ function useRecordVerification(records: RelationRecord[]): { verified: RelationR
         }
         entries.push([key, verdict])
       }
-      if (!cancelled) startTransition(() => setState({ source: connector, records, verdicts: new Map(entries) }))
+      if (!cancelled) startTransition(() => setState({ source: connector, verdicts: new Map(entries) }))
     })()
     return () => { cancelled = true }
   }, [connector, canVerify, records])
 
+  // Epoch check: verdicts from a different connector instance are void.
+  const verdicts = state.source === connector ? state.verdicts : EMPTY_VERDICTS
   const verified = useMemo(() => {
     if (!canVerify) return NO_RECORDS
-    // Epoch check: verdicts from a different connector instance are void.
-    const verdicts = state.source === connector ? state.verdicts : EMPTY_VERDICTS
     return records.filter((record) => {
       const key = verdictKey(record)
       if (key === null) return false
       const verdict = verdicts.get(key)
       return verdict === "valid" || verdict === "trusted"
     })
-  }, [canVerify, connector, records, state])
-  const pending = canVerify && records.length > 0 && (state.source !== connector || state.records !== records)
-  return { verified, pending }
+  }, [canVerify, records, verdicts])
+  const firstRead = canVerify && state.source !== connector && records.length > 0
+  const unverified = useCallback(
+    (record: RelationRecord) => {
+      if (!canVerify) return false
+      const key = verdictKey(record)
+      return key !== null && !verdicts.has(key)
+    },
+    [canVerify, verdicts],
+  )
+  return { verified, firstRead, unverified }
 }
 
 /** The statement item, reactive — its wording decides which votes count. */
@@ -156,7 +178,14 @@ export interface UseVotesResult {
   data: VoteSummary
   /** Set or toggle the current user's vote. Same value = withdraw, different value = switch. */
   vote: (value: VoteValue) => Promise<void>
+  /** First read: nothing known yet (records not read, or no verdict for this connector yet). */
   isLoading: boolean
+  /**
+   * The own vote is not known yet: first read, or a record of the current
+   * user still awaits its verdict. Voting controls stay disabled meanwhile —
+   * a neutral-looking button would otherwise withdraw an existing vote.
+   */
+  myVotePending: boolean
   /** Whether the current user can vote (authenticated + connector has the record writer). */
   canVote: boolean
 }
@@ -205,10 +234,18 @@ export function useVotes(statementId: string): UseVotesResult {
   // Votes are identity-bound and transparent — never written as "anonymous".
   // Without Authenticatable there is no identity, hence no voting.
   const canWrite = hasRelationRecordWriter(connector)
-  // Die eigene Stimme ist erst bekannt, wenn auch die Urteile fuer diesen
-  // Stand vorliegen — bis dahin „laedt" (sonst saehe ein Knopf neutral aus
-  // und ein Klick zoege eine bestehende Stimme zurueck).
-  const { verified: verifiedRecords, pending: verifying } = useRecordVerification(records)
+  const { verified: verifiedRecords, firstRead, unverified } = useRecordVerification(records)
+  // Drei getrennte Dinge: erstes Lesen (noch nichts bekannt → `isLoading`),
+  // eigene Stimme bekannt oder nicht (`myVotePending`) und die laufende
+  // Nachpruefung neuer Datensaetze, waehrend der bestaetigte Zahlen sichtbar
+  // bleiben. Unbekannt ist die eigene Stimme beim ersten Lesen und solange
+  // ein Datensatz des eigenen Nutzers ungeprueft ist — eine fremde neue
+  // Stimme aendert daran nichts.
+  const isLoading = recordsLoading || firstRead
+  const myVotePending = useMemo(
+    () => isLoading || (currentUserId !== undefined && records.some((record) => record.from === `global:${currentUserId}` && unverified(record))),
+    [isLoading, currentUserId, records, unverified],
+  )
   const { contentHash, counted: votes, notCounted } = useVotesForWording(statementId, verifiedRecords)
   // Voting needs a COUNTING wording: the verified content hash of a statement
   // with a positive verdict — never a hash computed from unverified content.
@@ -328,7 +365,7 @@ export function useVotes(statementId: string): UseVotesResult {
 
   // Aus `loaded` des Observables (Spec 02, Observable, Regel 4); ohne
   // RelationRecordCapable gibt es nichts zu laden.
-  return { data: summary, vote, isLoading: recordsLoading || verifying, canVote }
+  return { data: summary, vote, isLoading, myVotePending, canVote }
 }
 
 /** Voter entry for the transparent voter list — votes are transparent by design. */
@@ -370,7 +407,7 @@ export function useVoteUsers(statementId: string, enabled = true): UseVoteUsersR
   // neue Quelle; ohne Faehigkeit sofort leer und nicht ladend.
   const { data: records, isLoading: recordsLoading } = useObservableSnapshot(recordsObservable, NO_RECORDS)
 
-  const verifiedRecords = useVerifiedRelationRecords(records)
+  const { verified: verifiedRecords, firstRead } = useRecordVerification(records)
   const { counted } = useVotesForWording(statementId, verifiedRecords)
   const population = useResonancePopulation()
   const votes = useMemo(
@@ -380,40 +417,48 @@ export function useVoteUsers(statementId: string, enabled = true): UseVoteUsersR
     [counted, population],
   )
 
-  // Die Namen gehoeren zu ihrer Quelle (dem Stimmen-Observable): Eine andere
-  // Quelle zeigt nie die Namen der alten; ohne Quelle (abgeschaltet, keine
-  // Faehigkeit) ist das Ergebnis sofort leer und nicht ladend. Fuer dieselbe
-  // Quelle bleiben die bisherigen Namen stehen, bis die neuen aufgeloest sind.
-  const [aufgeloest, setAufgeloest] = useState<{ quelle: unknown; votes: readonly VoteRecord[]; users: VoteUser[] } | null>(null)
-  // Ohne zaehlende Stimmen gibt es keine Namen aufzuloesen.
-  const namenStehenAus = votes.length > 0 && (aufgeloest?.quelle !== recordsObservable || aufgeloest.votes !== votes)
-  const users = recordsObservable !== null && votes.length > 0 && aufgeloest?.quelle === recordsObservable ? aufgeloest.users : NO_VOTE_USERS
-  const isLoading = recordsObservable !== null && (recordsLoading || namenStehenAus)
+  // Aufgeloeste Namen je Person, gebunden an ihre Quelle (das Stimmen-
+  // Observable): Eine andere Quelle zeigt nie die Namen der alten; ohne
+  // Quelle (abgeschaltet, keine Faehigkeit) ist das Ergebnis sofort leer.
+  // Die Liste entsteht immer aus den AKTUELL gezaehlten Stimmen — eine
+  // zurueckgezogene Stimme verschwindet sofort, auch waehrend neue Namen
+  // noch aufgeloest werden.
+  type Name = { displayName: string; avatarUrl?: string }
+  const [aufgeloest, setAufgeloest] = useState<{ quelle: unknown; names: ReadonlyMap<string, Name> } | null>(null)
+  const names = recordsObservable !== null && aufgeloest?.quelle === recordsObservable ? aufgeloest.names : NO_NAMES
+  const users = useMemo<VoteUser[]>(
+    () => (recordsObservable === null
+      ? NO_VOTE_USERS
+      : votes.flatMap((vote) => {
+          const name = names.get(vote.voterId)
+          return name ? [{ id: vote.voterId, displayName: name.displayName, avatarUrl: name.avatarUrl, value: vote.value }] : []
+        })),
+    [recordsObservable, votes, names],
+  )
+  const namenStehenAus = votes.some((vote) => !names.has(vote.voterId))
+  // Erst geladen, wenn die Stimmen gelesen, zum ersten Mal geprueft und ihre
+  // Namen aufgeloest sind — waehrend der ersten Pruefung nicht „leer und fertig".
+  const isLoading = recordsObservable !== null && (recordsLoading || firstRead || namenStehenAus)
 
   useEffect(() => {
     if (!recordsObservable) return
+    const fehlend = [...new Set(votes.map((vote) => vote.voterId))].filter((id) => !names.has(id))
+    if (fehlend.length === 0) return
     let cancelled = false
     ;(async () => {
-      try {
-        const resolved = await Promise.all(
-          votes.map(async (vote: VoteRecord) => {
-            const user = hasUserLookup(connector) ? await connector.getUser(vote.voterId) : null
-            return {
-              id: vote.voterId,
-              displayName: user?.displayName ?? vote.voterId,
-              avatarUrl: user?.avatarUrl,
-              value: vote.value,
-            }
-          }),
-        )
-        if (!cancelled) setAufgeloest({ quelle: recordsObservable, votes, users: resolved })
-      } catch {
-        if (!cancelled) setAufgeloest({ quelle: recordsObservable, votes, users: NO_VOTE_USERS })
+      const neu = new Map(names)
+      for (const id of fehlend) {
+        try {
+          const user = hasUserLookup(connector) ? await connector.getUser(id) : null
+          neu.set(id, { displayName: user?.displayName ?? id, avatarUrl: user?.avatarUrl })
+        } catch {
+          neu.set(id, { displayName: id })
+        }
       }
+      if (!cancelled) setAufgeloest({ quelle: recordsObservable, names: neu })
     })()
     return () => { cancelled = true }
-  }, [connector, recordsObservable, votes])
+  }, [connector, recordsObservable, votes, names])
 
-  // Erst geladen, wenn die Stimmen gelesen UND ihre Namen aufgeloest sind.
   return { data: users, isLoading }
 }

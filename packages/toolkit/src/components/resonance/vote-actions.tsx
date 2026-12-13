@@ -38,7 +38,7 @@ const PILL_IDLE = "border-border bg-background text-muted-foreground hover:bg-mu
 export function VoteActions({ item, edge }: { item: Item; edge: EdgeEntry }) {
   const { t } = useI18n()
   const connector = useConnector()
-  const { data: summary, vote, canVote, isLoading } = useVotes(item.id)
+  const { data: summary, vote, canVote, myVotePending } = useVotes(item.id)
   const { data: voters } = useVoteUsers(item.id, summary.total > 0)
   const groupId = hasItemGroups(connector) ? connector.getItemGroupId(item.id) : null
   const { data: members } = useMembers(groupId ?? null)
@@ -64,9 +64,11 @@ export function VoteActions({ item, edge }: { item: Item; edge: EdgeEntry }) {
                 key={value}
                 type="button"
                 aria-pressed={on}
-                // Solange die Stimmen laden, ist die eigene noch unbekannt:
-                // Knoepfe stehen (nichts springt), sind aber nicht bedienbar.
-                disabled={isLoading}
+                // Solange die eigene Stimme unbekannt ist (erstes Lesen oder
+                // ein ungepruefter eigener Datensatz), stehen die Knoepfe —
+                // nichts springt —, sind aber nicht bedienbar: ein neutral
+                // aussehender Klick zoege sonst eine bestehende Stimme zurueck.
+                disabled={myVotePending}
                 onClick={() => void vote(value)}
                 className={cn(PILL, on ? PILL_ON : neutral && index === 0 ? PILL_PRIMARY : PILL_IDLE)}
               >
