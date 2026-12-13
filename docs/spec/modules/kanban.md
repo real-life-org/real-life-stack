@@ -107,8 +107,10 @@ Ein explizites `readOnly` ist stärker als jede Schreib-Capability: Eine
 Linse bleibt eine Sichtweise und führt keine Mutation aus.
 
 Das Kanban-Modul bietet „Nur meine Aufgaben“ nur mit einem aktuellen
-Nutzer an und die Ansicht „Nach Gruppe“ nur mit `ItemGroupCapable` und
-mindestens einem Space; fehlt das, entfällt der jeweilige Schalter.
+Nutzer an und die Ansicht „Nach Gruppe“ in der Übersicht nur mit
+`ItemGroupCapable` und mindestens einem Space; fehlt das, entfällt der
+jeweilige Schalter. Ohne aktuellen Nutzer ruht ein gesetztes „Nur meine
+Aufgaben“: Es filtert nicht, bis der Nutzer wieder bekannt ist.
 
 ## Aktionen
 

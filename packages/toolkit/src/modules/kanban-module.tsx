@@ -88,10 +88,11 @@ export function KanbanModule({ items: tasks = [], itemsLoading: tasksLoading = f
   const [dragOverGroupId, setDragOverGroupId] = useState<string | null>(null)
 
   // Darauf die Extras des Kanban: Zuweisung ueber Relationen, „Nur meine".
-  // Die Regel selbst liegt in `filterByAssignee`, samt der Fail-closed-
-  // Entscheidung: „Nur meine" ohne bekannte Kennung zeigt nichts.
+  // Die Regel selbst liegt in `filterByAssignee`. Ohne aktuellen Nutzer ruht
+  // „Nur meine" hier: Es wirkt nicht und leert das Board nicht; kommt der
+  // Nutzer zurueck, gilt es wieder (kanban.md, Capabilities).
   const filteredTasks = useMemo(
-    () => filterByAssignee(tasks, { assignedTo, myItemsOnly }, currentUser?.id),
+    () => filterByAssignee(tasks, { assignedTo, myItemsOnly: myItemsOnly && !!currentUser }, currentUser?.id),
     [tasks, assignedTo, myItemsOnly, currentUser?.id],
   )
 
@@ -138,7 +139,7 @@ export function KanbanModule({ items: tasks = [], itemsLoading: tasksLoading = f
   const viewModeToggle = canGroupBySpace ? (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="outline" size="sm" className="shrink-0">
+        <Button variant="outline" size="sm" className="shrink-0" aria-label={t("kanban.grouping")} title={t("kanban.grouping")}>
           {groupedView ? <LayoutList className="h-4 w-4" /> : <Layers className="h-4 w-4" />}
         </Button>
       </DropdownMenuTrigger>
@@ -233,7 +234,7 @@ export function KanbanModule({ items: tasks = [], itemsLoading: tasksLoading = f
         // `undefined`, wenn nichts aktiv ist — nicht ein Fragment, das gerade
         // nichts rendert: Daran haengt, ob der Kopf eine Zeile bekommt.
         chipsExtra={
-          myItemsOnly ? (
+          myItemsOnly && currentUser ? (
             <span className="inline-flex items-center gap-1 rounded-full border bg-muted/40 pl-2 pr-1 py-0.5 text-xs font-medium">
               {t("calendar.mineOnly")}
               <button
@@ -296,20 +297,25 @@ export function KanbanModule({ items: tasks = [], itemsLoading: tasksLoading = f
             return (
               <div key={group.id}>
                 <div
-                  onDragOver={(e) => {
-                    e.preventDefault()
-                    e.dataTransfer.dropEffect = "move"
-                    setDragOverGroupId(group.id)
-                  }}
-                  onDragLeave={(e) => {
-                    const related = e.relatedTarget as Node | null
-                    if (related && e.currentTarget.contains(related)) return
-                    setDragOverGroupId((prev) => prev === group.id ? null : prev)
-                  }}
-                  onDrop={(e) => {
-                    setDragOverGroupId(null)
-                    handleGroupDrop(e, group.id)
-                  }}
+                  data-kanban-group-head
+                  // Ein Drop-Ziel nur im schreibbaren Board (kanban.md, Regel 5):
+                  // read-only signalisiert der Kopf keinen Drop und hebt sich nicht hervor.
+                  {...(!readOnly ? {
+                    onDragOver: (e: DragEvent<HTMLDivElement>) => {
+                      e.preventDefault()
+                      e.dataTransfer.dropEffect = "move"
+                      setDragOverGroupId(group.id)
+                    },
+                    onDragLeave: (e: DragEvent<HTMLDivElement>) => {
+                      const related = e.relatedTarget as Node | null
+                      if (related && e.currentTarget.contains(related)) return
+                      setDragOverGroupId((prev) => prev === group.id ? null : prev)
+                    },
+                    onDrop: (e: DragEvent<HTMLDivElement>) => {
+                      setDragOverGroupId(null)
+                      handleGroupDrop(e, group.id)
+                    },
+                  } : {})}
                   className={`flex items-center gap-2 mb-3 px-2 py-1 -mx-2 rounded-lg transition-colors${isDragOver ? " bg-primary/10 ring-2 ring-primary/30" : ""}`}
                 >
                   <button
