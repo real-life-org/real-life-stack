@@ -52,17 +52,20 @@ describe("several sources form one space", () => {
     expect(picture(c).items).toEqual(["a:a1", "b:b1", "b:b2"])
   })
 
-  it("a query for one source is loaded once that source answered, without waiting for the others", async () => {
+  it("nothing shows and nothing is loaded until every source ended its first attempt (review #664, round 2)", async () => {
     const c = connect([{ id: "a" }, { id: "b" }])
     await c.init()
     const onlyA = c.observe({ source: "a" })
     const all = c.observe({})
     http.reply(url("a"), json(doc(["a1"])))
     await settle()
-    expect(onlyA.loaded).toBe(true)
-    expect(onlyA.current.map((i) => i.id)).toEqual(["a1"])
-    expect(all.loaded).toBe(false)
-    await expect(c.getItems({ source: "a" })).resolves.toHaveLength(1)
+    expect([onlyA.loaded, all.loaded]).toEqual([false, false])
+    expect(onlyA.current).toEqual([])
+    const pending = c.getItems({ source: "a" })
+    http.reply(url("b"), json(doc(["b1"])))
+    await expect(pending).resolves.toHaveLength(1)
+    expect([onlyA.loaded, all.loaded]).toEqual([true, true])
+    expect(all.current.map((i) => i.id)).toEqual(["a1", "b1"])
   })
 
   it("a source that fails does not hide the others once its first attempt ended", async () => {
@@ -251,27 +254,98 @@ describe("collisions", () => {
     expect(c.observeSourceStatus().current[1].state).toBe("ok")
   })
 
-  it("a source pushed out on first load gets its own conflict-free state back once the id is free (review #664)", async () => {
+  it("a refresh during the first load waits for the first picture; the first picture comes from the first answers only (review #664, round 2)", async () => {
+    for (const bFirst of [true, false]) {
+      http = new FakeHttp()
+      const c = connect([{ id: "a" }, { id: "b" }, { id: "c" }])
+      await c.init()
+      http.reply(url("a"), json(doc(["a"])))
+      await settle()
+      const again = c.refresh("a")
+      if (bFirst) http.reply(url("b"), json(doc(["x"])))
+      await settle()
+      // The second request of A starts only after the first picture.
+      expect(http.requestsTo(url("a"))).toHaveLength(1)
+      if (!bFirst) http.reply(url("b"), json(doc(["x"])))
+      http.reply(url("c"), json(doc([])))
+      await settle()
+      expect(picture(c).items).toEqual(["a:a", "b:x"])
+      expect(http.requestsTo(url("a"))).toHaveLength(2)
+      http.reply(url("a"), json(doc(["x"])))
+      await again
+      await settle()
+      expect(picture(c).items, `B first: ${bFirst}`).toEqual(["a:a", "b:x"])
+      expect(c.observeSourceStatus().current[0]).toMatchObject({ state: "stale", error: { kind: "collision", itemId: "x", otherSource: "b" } })
+      await c.dispose()
+    }
+  })
+
+  it("P, A, B: the first picture is the same in every arrival order, and afterwards whoever shows an id keeps it (review #664, round 2)", async () => {
+    const documents: Record<string, string[]> = { p: ["a"], a: ["x", "a"], b: ["x", "b"] }
+    for (const order of permutations(["p", "a", "b"])) {
+      http = new FakeHttp()
+      const c = connect([{ id: "p" }, { id: "a" }, { id: "b" }])
+      await c.init()
+      for (const id of order) http.reply(url(id), json(doc(documents[id])))
+      await settle()
+      expect(picture(c).items, order.join("")).toEqual(["p:a", "b:x", "b:b"])
+      expect(picture(c).status.map((st) => st.state), order.join("")).toEqual(["ok", "failed", "ok"])
+      const done = c.refresh("p")
+      http.reply(url("p"), json(doc([])))
+      await done
+      await settle()
+      expect(picture(c).items, order.join("")).toEqual(["b:x", "b:b"])
+      await c.dispose()
+    }
+  })
+
+  it("a first answer that waits is replaced by the newer document of its source (the b1 sequence under the first-load rule)", async () => {
     const c = connect([{ id: "a" }, { id: "b" }, { id: "c" }])
     await c.init()
+    http.reply(url("b"), json(doc(["b1"])))
+    http.reply(url("c"), json(doc(["c1"])))
+    await settle()
+    const changing = c.refresh("b")
+    http.reply(url("a"), json(doc(["b1"])))
+    await settle()
+    expect(picture(c).items).toEqual(["a:b1", "c:c1"])
+    http.reply(url("b"), json(doc(["b1", "c1"])))
+    await changing
+    let done = c.refresh("a")
+    http.reply(url("a"), json(doc(["a1"])))
+    await done
+    await settle()
+    // B never showed b1; its current document claims c1, which C shows.
+    expect(picture(c).items).toEqual(["a:a1", "c:c1"])
+    expect(c.observeSourceStatus().current[1]).toMatchObject({ state: "failed", error: { kind: "collision", itemId: "c1", otherSource: "c" } })
+    done = c.refresh("c")
+    http.reply(url("c"), json(doc(["c2"])))
+    await done
+    await settle()
+    expect(picture(c).items).toEqual(["a:a1", "b:b1", "b:c1", "c:c2"])
+  })
+
+  it("after the first load a source keeps what it shows: b1 stays while its newer document waits, then follows", async () => {
+    const c = connect([{ id: "a" }, { id: "b" }, { id: "c" }])
+    await c.init()
+    http.reply(url("a"), json(doc(["a0"])))
     http.reply(url("b"), json(doc(["b1"])))
     http.reply(url("c"), json(doc(["c1"])))
     await settle()
     let done = c.refresh("b")
     http.reply(url("b"), json(doc(["b1", "c1"])))
     await done
-    await settle()
-    expect(picture(c).items).toEqual(["b:b1", "c:c1"])
-    http.reply(url("a"), json(doc(["b1"])))
-    await settle()
-    expect(picture(c).items).toEqual(["a:b1", "c:c1"])
-
     done = c.refresh("a")
-    http.reply(url("a"), json(doc(["a1"])))
+    http.reply(url("a"), json(doc(["b1"])))
     await done
     await settle()
-    expect(picture(c).items).toEqual(["a:a1", "b:b1", "c:c1"])
-    expect(c.observeSourceStatus().current[1]).toMatchObject({ state: "stale", error: { kind: "collision", itemId: "c1", otherSource: "c" } })
+    expect(picture(c).items).toEqual(["a:a0", "b:b1", "c:c1"])
+    expect(picture(c).status.map((st) => st.state)).toEqual(["stale", "stale", "ok"])
+    done = c.refresh("c")
+    http.reply(url("c"), json(doc(["c2"])))
+    await done
+    await settle()
+    expect(picture(c).items).toEqual(["a:a0", "b:b1", "b:c1", "c:c2"])
   })
 
   it("first load with chained conflicts of four sources: the same picture in all 24 arrival orders (review #664)", async () => {
@@ -321,7 +395,7 @@ describe("collisions", () => {
     }
   })
 
-  it("after the first load, a change never takes a state from another source (generated sequences, against the model)", async () => {
+  it("after the first load, generated changes give the picture of the model", async () => {
     const ids = ["a", "b", "c", "d"]
     const pick = random(5)
     for (let run = 0; run < 40; run++) {
@@ -344,22 +418,34 @@ describe("collisions", () => {
       for (let step = 0; step < 8; step++) {
         const id = ids[pick(ids.length)]
         const d = next(id)
-        const before = model.views()
         const done = c.refresh(id)
         http.reply(url(id), json(doc(d.ids)))
         await done
         await settle()
         model.deliver(id, d)
-        const after = model.views()
-        after.forEach((v, i) => {
-          if (ids[i] !== id && v.shown !== before[i].shown) expect(v.shown, `run ${run} step ${step}`).toBe(v.latest)
-        })
         const p = picture(c)
         expect(p.items, `run ${run} step ${step}`).toEqual(model.items())
         expect(p.status.map((s) => s.state), `run ${run} step ${step}`).toEqual(model.states())
       }
       await c.dispose()
     }
+  })
+
+  it("error precedence: a failed transport after a waiting document reports the transport error; the document keeps waiting", async () => {
+    const c = await loadedAB(["x"], ["b1"])
+    let done = c.refresh("b")
+    http.reply(url("b"), json(doc(["b1", "x"])))
+    await done
+    expect(c.observeSourceStatus().current[1].error).toMatchObject({ kind: "collision" })
+    done = c.refresh("b")
+    http.reply(url("b"), new TypeError("offline"))
+    await done
+    expect(c.observeSourceStatus().current[1]).toMatchObject({ state: "stale", error: { kind: "network" } })
+    done = c.refresh("a")
+    http.reply(url("a"), json(doc([])))
+    await done
+    await settle()
+    expect(picture(c).items).toEqual(["b:b1", "b:x"])
   })
 
   it("the same user in two sources is fine; with different content it is a collision", async () => {

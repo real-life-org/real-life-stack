@@ -411,6 +411,25 @@ describe("interval and timeout", () => {
     expect(http.requests).toHaveLength(1)
   })
 
+  it("a source can have its own timeout, so a slow source holds the first picture back only that long", async () => {
+    const c = connect({ timeoutMs: 15_000, sources: [{ id: "a", url: URL_A }, { id: "b", url: URL_B, timeoutMs: 2_000 }] })
+    await c.init()
+    http.reply(URL_A, json(doc(item("a1"))))
+    await settle()
+    const all = c.observe({})
+    await vi.advanceTimersByTimeAsync(1_999)
+    expect(all.loaded).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    await settle()
+    expect(all.loaded).toBe(true)
+    expect(all.current.map((i) => i.id)).toEqual(["a1"])
+    expect(c.observeSourceStatus().current[1]).toMatchObject({ state: "failed", error: { kind: "network", message: "no answer within 2000 ms" } })
+  })
+
+  it("refuses a source timeout that is not a positive integer", () => {
+    expect(() => new JsonConnector({ sources: [{ id: "a", url: URL_A, timeoutMs: 0 }], fetch: http.fetch })).toThrow(TypeError)
+  })
+
   it("refuses an interval below 10 s", () => {
     http = new FakeHttp()
     expect(() => new JsonConnector({ sources: [{ id: "a", url: URL_A, intervalMs: 9_999 }], fetch: http.fetch })).toThrow(TypeError)
@@ -533,81 +552,113 @@ describe("every order of requests, answers, timeouts and dispose, against the mo
   const IDS = ["a", "b", "c"]
   const urlOf = (id: string) => `/data/${id}.json`
 
-  it("shows what the model says after every quiet point, tells only changes, and nothing after dispose", async () => {
-    for (let seed = 1; seed <= 120; seed++) {
+  it("shows exactly what the model says after every answer that counts, tells every change once, and nothing after dispose", async () => {
+    for (let seed = 1; seed <= 150; seed++) {
       http = new FakeHttp()
       const pick = random(seed)
       const model = new Model(IDS)
       const c = connect({ timeoutMs: 1_000, sources: IDS.map((id) => ({ id, url: urlOf(id) })) })
-      const told: string[] = []
       const all = c.observe({})
+      const show = () => `${all.loaded}|${all.current.map((i) => `${i._source}:${i.id}`).join(",")}`
+      // What the subscriber saw last; it starts with what it read before subscribing.
+      const told: string[] = [show()]
       all.subscribe((v) => told.push(`${all.loaded}|${v.map((i) => `${i._source}:${i.id}`).join(",")}`))
       await c.init()
-      let disposed: { items: string; told: number; requests: number } | null = null
-      let n = 0
       const sourceOf = (url: string) => IDS.find((id) => urlOf(id) === url)!
-      const live = () => http.requests.filter((r) => !r.answered && !r.signal?.aborted)
-      const where = (step: number) => `seed ${seed}, step ${step}`
+      // Answers whose body is held back: opening the gate lets them count.
+      const held = new Map<(typeof http.requests)[number], { open: () => void; d: { ref: string; ids: string[] } }>()
+      // A request lives until it is answered, or, with its body held, until the body arrives.
+      const live = () => http.requests.filter((r) => !r.signal?.aborted && (!r.answered || held.has(r)))
+      let disposed: { show: string; told: number; requests: number } | null = null
+      let n = 0
+      const expectModel = (where: string) => {
+        if (disposed) {
+          expect(show(), where).toBe(disposed.show)
+          expect(told.length, where).toBe(disposed.told)
+          expect(http.requests.length, where).toBe(disposed.requests)
+          return
+        }
+        const expected = `${model.loaded}|${model.items().join(",")}`
+        expect(show(), where).toBe(expected)
+        expect(told[told.length - 1], `${where}: last notification`).toBe(expected)
+        expect(c.observeSourceStatus().current.map((st) => st.state), where).toEqual(model.states())
+      }
 
-      for (let step = 0; step < 30; step++) {
-        switch (pick(disposed ? 4 : 6)) {
+      for (let step = 0; step < 40; step++) {
+        const where = `seed ${seed}, step ${step}`
+        switch (pick(8)) {
           case 0:
             void c.refresh(IDS[pick(IDS.length)])
             break
           case 1: {
-            const open = live()
+            // A document arrives, its body held back.
+            const open = live().filter((r) => !held.has(r))
             if (open.length === 0) break
             const request = open[pick(open.length)]
             const source = sourceOf(request.url)
-            if (pick(4) === 0) {
-              // Broken JSON: the same way through the body as a document, so
-              // answers commit in the order they are given.
-              http.replyTo(request, { status: 200, body: "{broken" })
-              if (!disposed) model.fail(source)
-            } else {
-              const ids = new Set([`${source}${pick(2)}`])
-              for (let k = pick(3); k > 0; k--) ids.add(`p${pick(4)}`)
-              const d = { ref: String(n++), ids: [...ids] }
-              http.replyTo(request, json(doc(...d.ids.map((id) => item(id)))))
-              if (!disposed) model.deliver(source, d)
-            }
+            const ids = new Set([`${source}${pick(2)}`])
+            for (let k = pick(3); k > 0; k--) ids.add(`p${pick(4)}`)
+            let release = () => {}
+            const gate = new Promise<void>((resolve) => { release = resolve })
+            const d = { ref: String(n++), ids: [...ids] }
+            http.replyTo(request, { ...json(doc(...d.ids.map((id) => item(id)))), bodyGate: gate })
+            held.set(request, { open: release, d })
             break
           }
           case 2: {
-            // Microtasks run only partly: answers and notifications stay half-way.
-            for (let k = pick(8); k > 0; k--) await Promise.resolve()
+            // A held body arrives; the answer counts if its request still lives.
+            const waiting = [...held.keys()]
+            if (waiting.length === 0) break
+            const request = waiting[pick(waiting.length)]
+            const { open, d } = held.get(request)!
+            held.delete(request)
+            const counts = !request.signal?.aborted
+            open()
+            await settle()
+            if (counts && !disposed) model.deliver(sourceOf(request.url), d)
+            expectModel(where)
             break
           }
           case 3: {
+            // A fast error overtakes held bodies.
+            const open = live().filter((r) => !held.has(r))
+            if (open.length === 0) break
+            const request = open[pick(open.length)]
+            if (pick(2) === 0) http.replyTo(request, { status: 503 })
+            else http.replyTo(request, new TypeError("offline"))
             await settle()
-            const waiting = live()
-            await vi.advanceTimersByTimeAsync(1_000)
-            await settle()
-            if (!disposed) for (const r of waiting) model.fail(sourceOf(r.url))
+            if (!disposed) model.fail(sourceOf(request.url))
+            expectModel(where)
             break
           }
           case 4: {
-            await settle()
-            const items = c.observe({}).current.map((i) => `${i._source}:${i.id}`)
-            if (disposed) {
-              expect(items.join(","), where(step)).toBe(disposed.items)
-              expect(told.length, where(step)).toBe(disposed.told)
-              expect(http.requests.length, where(step)).toBe(disposed.requests)
-              break
-            }
-            expect(items, where(step)).toEqual(model.items())
-            expect(c.observeSourceStatus().current.map((st) => st.state), where(step)).toEqual(model.states())
-            if (told.length > 0) expect(told[told.length - 1].split("|")[1], where(step)).toBe(model.items().join(","))
+            // Microtasks run only partly.
+            for (let k = pick(8); k > 0; k--) await Promise.resolve()
             break
           }
-          case 5:
+          case 5: {
+            await settle()
+            const timingOut = live()
+            await vi.advanceTimersByTimeAsync(1_000)
+            await settle()
+            if (!disposed) for (const r of timingOut) model.fail(sourceOf(r.url))
+            expectModel(where)
+            break
+          }
+          case 6: {
+            await settle()
+            expectModel(where)
+            break
+          }
+          case 7:
+            if (disposed || pick(4) !== 0) break
             await settle()
             await c.dispose()
-            disposed = { items: c.observe({}).current.map((i) => `${i._source}:${i.id}`).join(","), told: told.length, requests: http.requests.length }
+            disposed = { show: show(), told: told.length, requests: http.requests.length }
             break
         }
         const owned = IDS.map((id) => live().filter((r) => r.url === urlOf(id)).length)
-        expect(Math.max(...owned), `${where(step)}: two requests of one source`).toBeLessThanOrEqual(1)
+        expect(Math.max(...owned), `${where}: two requests of one source`).toBeLessThanOrEqual(1)
       }
       for (let i = 1; i < told.length; i++) expect(told[i], `seed ${seed}: told without a change`).not.toBe(told[i - 1])
       await c.dispose()

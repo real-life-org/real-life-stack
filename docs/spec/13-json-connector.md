@@ -55,13 +55,13 @@ Regeln:
 
 ## Ids und Kollisionen
 
-1. Ids der Quellen eines Connectors MÜSSEN eindeutig sein. Item-Ids MÜSSEN über alle Quellen eines Connectors verschieden sein; das zu sichern ist Sache der Erzeuger.
-2. Je Quelle hält der Connector zwei Dokumente: den Stand, den sie zuletzt gezeigt hat (gehaltener Stand), und ihr neuestes gültiges Dokument.
-3. Was gilt, MUSS nach jeder Antwort neu und allein aus diesen beiden Dokumenten jeder Quelle berechnet werden, in der Reihenfolge der Konfiguration: Für jede Quelle gilt ihr neuestes Dokument, sonst ihr gehaltener Stand, sonst nichts. Ein Dokument gilt nur, wenn es keine Item-Id einer zuvor gewählten Quelle bringt und keine Nutzer-Id mit anderem Inhalt als dort.
-4. Was spätere Quellen zeigen, sperrt ebenso: eine Änderung (ein Dokument, das nicht der gehaltene Stand ist) immer, jedes Dokument, sobald jede Quelle ihren ersten Versuch beendet hat. Bis dahin gilt ein unveränderter Stand nach der Reihenfolge der Konfiguration. Die Rechnung wird wiederholt, bis das Bild gleich bleibt.
-5. Daraus folgt: Das erste Laden zeigt in jeder Ankunftsreihenfolge dasselbe Bild. Danach nimmt eine Änderung keiner anderen Quelle, was sie zeigt. Eine Quelle, deren neuestes Dokument nicht gilt, zeigt ihren gehaltenen Stand, sobald der frei ist, und ihr neuestes Dokument, sobald der Konflikt wegfällt, ohne neu abgefragt zu werden.
-6. Gilt das neueste Dokument einer Quelle nicht, meldet sie den Fehler `collision` mit der Id und der Quelle, die sie hält.
-7. Eine Antwort 304 bestätigt den Stand, dessen Validatoren die Anfrage gesendet hat. Ist er noch der gehaltene, ist ein neueres Dokument der Quelle veraltet und entfällt. Ist er es nicht mehr, MUSS der Connector ohne Validatoren neu laden. Hat die Anfrage keine Validatoren gesendet, ist eine 304 ein Fehler und verwirft nichts.
+1. Ids der Quellen eines Connectors MÜSSEN eindeutig sein. Item-Ids MÜSSEN über alle Quellen eines Connectors verschieden sein; das zu sichern ist Sache der Erzeuger. Was der Connector bei gleichen Ids tut, regeln die folgenden Punkte.
+2. **Erstes Laden.** Solange nicht jede Quelle ihren ersten Versuch beendet hat (Erfolg, Fehler oder Zeitüberschreitung), zeigt der Connector nichts. Dann folgt ein einziger Durchgang in der Reihenfolge der Konfiguration über die ersten Antworten: Das Dokument einer Quelle gilt, wenn es keine Item-Id einer vorher angenommenen Quelle bringt und keine Nutzer-Id mit anderem Inhalt als dort; sonst wartet es. Ein `refresh` einer Quelle, deren erster Versuch noch läuft, tritt diesem bei; ein weiterer Abruf einer Quelle, die schon geantwortet hat, beginnt erst nach dem Durchgang. Das erste Bild hängt damit nur von der Konfiguration und den ersten Antworten ab.
+3. **Danach: Wer eine Id zeigt, behält sie.** Ein neues gültiges Dokument einer Quelle gilt als Ganzes, wenn keine seiner Item-Ids gerade von einer anderen Quelle gezeigt wird und keine seiner Nutzer-Ids dort mit anderem Inhalt. Sonst wartet es, und die Quelle zeigt weiter ihren bisherigen Stand. Ein neueres Dokument derselben Quelle ersetzt das wartende.
+4. **Nachrücken.** Immer wenn sich ändert, was eine Quelle zeigt, MUSS der Connector die wartenden Dokumente in der Reihenfolge der Konfiguration erneut prüfen, so lange, bis keines mehr gelten kann. Ein wartendes Dokument gilt dabei, ohne dass seine Quelle neu abgefragt wird.
+5. Wer eine Id zeigt, ist Zustand des Connectors. Nach dem ersten Laden kann das Ergebnis einer Kollision darum von der Reihenfolge der Änderungen abhängen.
+6. Wartet das Dokument einer Quelle, meldet sie den Fehler `collision` mit der Id und der Quelle, die sie zeigt (`otherSource`). Schlägt danach ein Versuch dieser Quelle fehl, meldet sie dessen Fehler; das Dokument wartet weiter.
+7. Eine Antwort 304 bestätigt den Stand, dessen Validatoren die Anfrage gesendet hat. Zeigt die Quelle ihn noch, ist ein wartendes Dokument der Quelle veraltet und entfällt. Zeigt sie ihn nicht mehr, MUSS der Connector ohne Validatoren neu laden. Hat die Anfrage keine Validatoren gesendet, ist eine 304 ein Fehler und verwirft nichts.
 
 ## Fehler
 
@@ -79,13 +79,13 @@ Ein Fehler ändert keinen Stand. Er wird im Status der Quelle benannt (`observeS
 | `item` | ein Item verletzt die Regeln, oder eine Id steht doppelt im Dokument |
 | `collision` | siehe „Ids und Kollisionen“ |
 
-Jeder Versuch endet, was immer dabei geworfen wird; danach gilt er als abgeschlossen. Der Zustand einer Quelle ist `loading` (erster Versuch läuft), `ok`, `stale` (es gibt einen Stand, der letzte Versuch schlug fehl) oder `failed` (es gibt keinen Stand).
+Jeder Versuch endet, was immer dabei geworfen wird; danach gilt er als abgeschlossen. Der Zustand einer Quelle ist `loading` (vor dem ersten Bild, solange ihr erster Versuch nicht gescheitert ist), `ok`, `stale` (sie zeigt einen Stand, und ihr letzter Versuch schlug fehl oder ihr Dokument wartet) oder `failed` (sie zeigt nichts).
 
 ## Geladen
 
-1. Ein Observable ist geladen, sobald der erste Versuch jeder Quelle, die es betrifft, abgeschlossen ist, mit Erfolg oder Fehler. Mit dem Filter `source` betrifft es nur diese Quelle, sonst alle.
-2. Dass etwas fehlt, sagt der Status der Quelle, nicht `loaded`. Eine dauerhaft fehlende Quelle verdeckt die anderen nicht länger als bis zum Ende ihres ersten Versuchs.
+1. Ein Observable ist geladen, sobald das erste Bild steht („Ids und Kollisionen“, Punkt 2), mit oder ohne Fehler einzelner Quellen; das gilt auch mit dem Filter `source`.
+2. Dass etwas fehlt, sagt der Status der Quelle, nicht `loaded`. Eine Quelle, die nicht antwortet, verzögert das erste Bild bis zu ihrer Zeitüberschreitung.
 3. Wird ein Observable mit dem ersten Stand zugleich geladen, MUSS ein Beobachter genau einmal benachrichtigt werden.
 4. `observeSourceStatus()` ist von Anfang an geladen: Der Status selbst sagt mit `loading`, dass der erste Versuch noch läuft.
 5. Solange jemand eine Abfrage abonniert, liefert dieselbe Abfrage dasselbe Observable.
-6. `init()` startet die Abfragen und wartet nicht auf das Netz. `getItems`, `getItem`, `getRelatedItems` und `getUser` warten auf den ersten Versuch der betroffenen Quellen.
+6. `init()` startet die Abfragen und wartet nicht auf das Netz. `getItems`, `getItem`, `getRelatedItems` und `getUser` warten auf das erste Bild.

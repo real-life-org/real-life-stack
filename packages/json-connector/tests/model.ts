@@ -1,16 +1,19 @@
 /**
- * The rule of spec 13 for which document of each source applies, written
- * once more without HTTP, freezing or observables, as the oracle of the
- * tests: from the sequence of delivered documents it gives the items and
- * the status a reader must see.
+ * The collision rule of spec 13, written from its three sentences and not
+ * from the connector, as the oracle of the tests:
  *
- * Per source: the last state taken over (`held`) and the newest valid
- * document (`latest`). The picture is computed in configuration order:
- * for each source its newest document, else its held state, applies if it
- * collides with nothing chosen before it and is not barred by what a later
- * source shows. A change (a document other than the held state) is always
- * barred by what later sources show; once every source has ended its first
- * attempt, every document is. Repeated until the picture stays the same.
+ * 1. First load: nothing shows until every source ended its first
+ *    attempt; then one pass in configuration order over the first
+ *    answers. A document applies unless it brings an id a source accepted
+ *    before it; otherwise it waits.
+ * 2. Afterwards whoever shows an id keeps it: a new document applies as a
+ *    whole when no other source shows one of its ids; otherwise it waits
+ *    and its source keeps what it shows.
+ * 3. Whenever what a source shows changes, waiting documents are tried
+ *    again in configuration order until none applies.
+ *
+ * State: who shows which id (a table), the waiting document of each
+ * source, and the first answers until the pass.
  */
 
 export interface ModelDoc {
@@ -23,49 +26,53 @@ type State = "loading" | "ok" | "stale" | "failed"
 
 interface Source {
   id: string
-  held: ModelDoc | null
-  latest: ModelDoc | null
+  /** The first answer, until the pass: a document or a failure. */
+  first: ModelDoc | "failed" | undefined
   shown: ModelDoc | null
-  error: boolean
-  attempted: boolean
-}
-
-export interface SourceView {
-  shown: string | null
-  latest: string | null
+  waiting: ModelDoc | null
+  failedLast: boolean
 }
 
 export class Model {
   readonly #sources: Source[]
+  /** Who shows which id. */
+  readonly #owner = new Map<string, Source>()
+  #passed = false
 
   constructor(ids: string[]) {
-    this.#sources = ids.map((id) => ({ id, held: null, latest: null, shown: null, error: false, attempted: false }))
+    this.#sources = ids.map((id) => ({ id, first: undefined, shown: null, waiting: null, failedLast: false }))
+  }
+
+  get loaded(): boolean {
+    return this.#passed
   }
 
   deliver(sourceId: string, doc: ModelDoc): void {
-    const settled = this.#allAttempted()
     const source = this.#source(sourceId)
-    source.latest = doc
-    source.error = false
-    source.attempted = true
-    this.#resolve(settled)
+    if (!this.#passed) {
+      if (source.first !== undefined) throw new Error(`model: ${sourceId} answers twice before the first picture`)
+      source.first = doc
+      this.#passIfComplete()
+      return
+    }
+    source.failedLast = false
+    if (this.#free(source, doc)) {
+      this.#show(source, doc)
+      this.#advance()
+    } else {
+      source.waiting = doc
+    }
   }
 
   fail(sourceId: string): void {
-    const settled = this.#allAttempted()
     const source = this.#source(sourceId)
-    source.error = true
-    source.attempted = true
-    this.#resolve(settled)
-  }
-
-  /** Which document each source shows and which is its newest, by ref. */
-  views(): SourceView[] {
-    return this.#sources.map((s) => ({ shown: s.shown?.ref ?? null, latest: s.latest?.ref ?? null }))
-  }
-
-  #allAttempted(): boolean {
-    return this.#sources.every((s) => s.attempted)
+    if (!this.#passed) {
+      if (source.first !== undefined) throw new Error(`model: ${sourceId} answers twice before the first picture`)
+      source.first = "failed"
+      this.#passIfComplete()
+      return
+    }
+    source.failedLast = true
   }
 
   /** Items as `<source>:<id>`, in configuration and document order. */
@@ -75,8 +82,8 @@ export class Model {
 
   states(): State[] {
     return this.#sources.map((s) => {
-      if (!s.attempted) return "loading"
-      const problem = s.error || (s.latest !== null && s.shown !== s.latest)
+      if (!this.#passed) return s.first === "failed" ? "failed" : "loading"
+      const problem = s.failedLast || s.waiting !== null
       if (s.shown) return problem ? "stale" : "ok"
       return "failed"
     })
@@ -88,30 +95,44 @@ export class Model {
     return source
   }
 
-  #resolve(settled: boolean): void {
-    let view = this.#sources.map((s) => s.shown)
-    for (let round = 0; round <= this.#sources.length; round++) {
-      const next = this.#choose(view, settled)
-      const same = next.every((doc, i) => doc === view[i])
-      view = next
-      if (same) break
+  #passIfComplete(): void {
+    if (this.#sources.some((s) => s.first === undefined)) return
+    this.#passed = true
+    for (const source of this.#sources) {
+      const first = source.first
+      if (first === undefined || first === "failed") {
+        source.failedLast = first === "failed"
+        continue
+      }
+      if (this.#free(source, first)) this.#show(source, first)
+      else source.waiting = first
     }
-    this.#sources.forEach((s, i) => {
-      s.shown = view[i]
-      if (s.shown) s.held = s.shown
+  }
+
+  #free(source: Source, doc: ModelDoc): boolean {
+    return doc.ids.every((id) => {
+      const owner = this.#owner.get(id)
+      return owner === undefined || owner === source
     })
   }
 
-  #choose(previous: (ModelDoc | null)[], settled: boolean): (ModelDoc | null)[] {
-    const claimed = new Set<string>()
-    return this.#sources.map((source, index) => {
-      const shownLater = new Set<string>()
-      for (let later = index + 1; later < this.#sources.length; later++) for (const id of previous[later]?.ids ?? []) shownLater.add(id)
-      const barred = (doc: ModelDoc) => settled || (source.held !== null && doc !== source.held)
-      const options = [source.latest, source.held].filter((d, i, all): d is ModelDoc => d !== null && all.indexOf(d) === i)
-      const pick = options.find((doc) => doc.ids.every((id) => !claimed.has(id) && !(barred(doc) && shownLater.has(id)))) ?? null
-      for (const id of pick?.ids ?? []) claimed.add(id)
-      return pick
-    })
+  #show(source: Source, doc: ModelDoc): void {
+    for (const id of source.shown?.ids ?? []) this.#owner.delete(id)
+    for (const id of doc.ids) this.#owner.set(id, source)
+    source.shown = doc
+    source.waiting = null
+  }
+
+  #advance(): void {
+    for (let taken = true; taken;) {
+      taken = false
+      for (const source of this.#sources) {
+        if (source.waiting && this.#free(source, source.waiting)) {
+          this.#show(source, source.waiting)
+          taken = true
+          break
+        }
+      }
+    }
   }
 }

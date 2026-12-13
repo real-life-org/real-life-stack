@@ -30,7 +30,11 @@ await connector.refresh("rooms")              // load one source again (or all w
 
 All sources form one space. Lists are ordered by `createdAt`, newest first, before `limit` and `offset` apply; on equal times the order of the configuration and of the document holds. Every item carries the id of its source in `_source`, and the filter `{ source: "rooms" }` selects it. While someone subscribes, the same query returns the same observable.
 
-When two sources bring the same id, the picture is computed from what each source last showed and its newest document, in configuration order: the first load shows the same in every arrival order, and afterwards a change never takes from another source what it shows (spec 13).
+When two sources bring the same id (spec 13):
+
+- **First load.** Nothing shows until every source has ended its first attempt. Then one pass in configuration order over the first answers: a document applies unless it brings an id an earlier source already has; otherwise it waits. The first picture depends only on the configuration and the first answers.
+- **Afterwards, whoever shows an id keeps it.** A new document applies as a whole when no other source shows one of its ids; otherwise it waits and its source keeps what it shows.
+- **Moving up.** Whenever what a source shows changes, waiting documents are tried again in configuration order.
 
 ## The format `rls-items/1`
 
@@ -63,13 +67,13 @@ A source whose server speaks its own JSON brings a pure function from that JSON 
 - **Once by default.** Without `intervalMs` a source is loaded by `init()` and afterwards only by `refresh()`.
 - **Interval.** With `intervalMs` (at least 10 000) the next request follows that long after the previous one ended.
 - **Hidden page.** While `document.visibilityState` is `hidden`, the interval rests; when the page becomes visible, every source with an interval is asked at once. Without a `document` (Node) the interval runs on.
-- **Conditional requests.** Requests carry `If-None-Match` and `If-Modified-Since` from the `ETag` and `Last-Modified` of the state the source holds; validators of a document that was rejected are not kept. A `304` confirms the state whose validators were sent and notifies no item observer; if that state is no longer held, the source is loaded again without validators.
-- **One request per source.** `refresh()` during a request waits for it instead of starting a second one, also when called from inside `fetch`. Each request ends once, whatever is thrown: by its answer, its timeout (`timeoutMs`, default 15 s) or `dispose()`. After the timeout or `dispose()` a late answer is not read and `transform` is not called.
+- **Conditional requests.** Requests carry `If-None-Match` and `If-Modified-Since` from the `ETag` and `Last-Modified` of the state the source shows; validators of a document that waits are not sent. A `304` confirms the state whose validators were sent and notifies no item observer; if the source no longer shows that state, it is loaded again without validators.
+- **One request per source.** `refresh()` during a request waits for it instead of starting a second one, also when called from inside `fetch`. Each request ends once, whatever is thrown: by its answer, its timeout (`timeoutMs` of the connector, default 15 s, or of the source) or `dispose()`. During the first load a `refresh()` of a source that has already answered runs after the first picture. After the timeout or `dispose()` a late answer is not read and `transform` is not called.
 - **Size.** `maxBytes` (default 5 MiB) is counted while the body is read, also without `Content-Length`.
 
 ## Errors and `loaded`
 
-An error never changes a state; `observeSourceStatus()` names it (`network`, `http`, `size`, `parse`, `transform`, `format`, `unsupported`, `item`, `collision`) with index, id and field where there are any, and `console.warn` reports each new error once. An observable is `loaded` once the first attempt of every source it depends on has ended, success or failure, so a missing source does not hide the others. `observeSourceStatus()` itself is loaded from the start; its `loading` state says that the first attempt is still running. Show the status next to the data to tell "empty" from "could not load".
+An error never changes a state; `observeSourceStatus()` names it (`network`, `http`, `size`, `parse`, `transform`, `format`, `unsupported`, `item`, `collision`) with index, id and field where there are any, and `console.warn` reports each new error once. Every observable is `loaded` once the first picture stands, with or without errors of single sources. A source that does not answer holds the first picture back until its timeout; give a slow source its own, shorter `timeoutMs`. `observeSourceStatus()` itself is loaded from the start; `loading` says that the first picture is not drawn yet, `failed` that a source's first attempt failed. A source whose document waits reports `collision`; when a later attempt of it fails, it reports that error instead, and the document keeps waiting. Show the status next to the data to tell "empty" from "could not load".
 
 ## What it does not do
 

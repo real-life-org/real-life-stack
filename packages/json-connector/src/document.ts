@@ -32,6 +32,13 @@ export interface JsonSource {
    * is loaded once by `init()` and afterwards only by `refresh()`.
    */
   intervalMs?: number
+  /**
+   * Time for one request of this source including its body, in
+   * milliseconds; default the connector's `timeoutMs`. Until every source
+   * ended its first attempt nothing shows, so this bounds how long a
+   * source that does not answer holds the first picture back.
+   */
+  timeoutMs?: number
 }
 
 export type SourceErrorKind =

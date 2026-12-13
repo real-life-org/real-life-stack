@@ -24,7 +24,7 @@ export interface JsonConnectorOptions {
   fetch?: typeof fetch
   /** Largest accepted response body in bytes, counted while reading; default 5 MiB. */
   maxBytes?: number
-  /** Time for one request including its body; default 15 s. */
+  /** Time for one request including its body; default 15 s. A source may set its own. */
   timeoutMs?: number
 }
 
@@ -55,17 +55,15 @@ interface Validators {
   lastModified?: string
 }
 
-/** What keeps a document from applying: an id another source holds. */
+/** What keeps a document from applying: an id another source shows. */
 interface Conflict {
   other: Runtime
   id: string
 }
 
-type Claims = { items: Map<string, Runtime>; users: Map<string, { key: string; owner: Runtime }> }
-
 type Outcome =
   | { kind: "document"; document: Checked }
-  /** `confirms`: the held state whose validators the request sent, or null when it sent none. */
+  /** `confirms`: the shown state whose validators the request sent, or null when it sent none. */
   | { kind: "not-modified"; confirms: Prepared | null }
   | { kind: "error"; error: SourceError }
 
@@ -74,23 +72,23 @@ interface Runtime {
   readonly url: string
   readonly transform: ((raw: unknown) => unknown) | undefined
   readonly intervalMs: number | undefined
+  /** Time for one request of this source; the connector's unless the source sets its own. */
+  readonly timeoutMs: number
   /** The next interval request, while one is planned. */
   timer: ReturnType<typeof setTimeout> | null
-  /** The last document this source showed. */
-  held: Prepared | null
-  /** The newest valid document of this source. */
-  latest: Prepared | null
-  /** What it shows now: the outcome of #resolve. */
+  /** Its answer to the first attempt, until the first picture is drawn. */
+  first: Prepared | null
+  /** What it shows. */
   shown: Prepared | null
+  /** A newer document that waits because another source shows one of its ids. */
+  waiting: Prepared | null
   /** The error of the last attempt, while it is the last word. */
   lastError: SourceError | null
-  /** Why `latest` does not apply, if it does not. */
-  collision: SourceError | null
   /** The one open request; a further load joins it. */
   inflight: { controller: AbortController; done: Promise<void> } | null
+  /** A load asked for during the first load, after this source's first attempt: runs after the first picture. */
+  deferred: { done: Promise<void>; start: () => void } | null
   firstSettled: boolean
-  readonly firstAttempt: Promise<void>
-  readonly settleFirst: () => void
   status: SourceStatus
   warned: string | null
 }
@@ -112,7 +110,6 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
   readonly #sources: readonly Runtime[]
   readonly #fetch: typeof fetch
   readonly #maxBytes: number
-  readonly #timeoutMs: number
 
   #started = false
   #disposed = false
@@ -128,29 +125,30 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
   readonly #instants = new WeakMap<Item, number>()
   #flushScheduled = false
   #stopWatchingVisibility: (() => void) | null = null
+  /** Whether the first picture is drawn (spec 13: nothing shows before). */
+  #pictured = false
+  #settlePicture = () => {}
+  readonly #picture = new Promise<void>((resolve) => { this.#settlePicture = resolve })
 
   constructor(options: JsonConnectorOptions) {
     const sources = readSources(options?.sources)
     this.#maxBytes = positiveInteger(options.maxBytes, DEFAULT_MAX_BYTES, "maxBytes")
-    this.#timeoutMs = positiveInteger(options.timeoutMs, DEFAULT_TIMEOUT_MS, "timeoutMs")
+    const timeoutMs = positiveInteger(options.timeoutMs, DEFAULT_TIMEOUT_MS, "timeoutMs")
     const injected = options.fetch
     if (injected !== undefined && typeof injected !== "function") throw new TypeError("fetch is not a function")
     this.#fetch = injected ?? ((input, init) => globalThis.fetch(input, init))
     this.#sources = sources.map((source) => {
-      let settleFirst = () => {}
-      const firstAttempt = new Promise<void>((resolve) => { settleFirst = resolve })
       return {
         ...source,
+        timeoutMs: source.timeoutMs ?? timeoutMs,
         timer: null,
-        held: null,
-        latest: null,
+        first: null,
         shown: null,
+        waiting: null,
         lastError: null,
-        collision: null,
         inflight: null,
+        deferred: null,
         firstSettled: false,
-        firstAttempt,
-        settleFirst,
         status: Object.freeze({ id: source.id, state: "loading" as const }),
         warned: null,
       }
@@ -175,8 +173,9 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
       source.inflight?.controller.abort()
       if (source.timer !== null) clearTimeout(source.timer)
       source.timer = null
-      source.settleFirst()
+      source.deferred?.start()
     }
+    this.#settlePicture()
     this.#stopWatchingVisibility?.()
     this.#stopWatchingVisibility = null
     for (const query of this.#live) query.release()
@@ -199,42 +198,41 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
 
   async getItems(filter?: ItemFilter): Promise<Item[]> {
     const own = copyFilter(filter)
-    await this.#firstAttempts(this.#relevant(own))
+    await this.#firstPicture()
     return this.#select(own)
   }
 
   async getItem(id: string): Promise<Item | null> {
-    await this.#firstAttempts(this.#sources)
+    await this.#firstPicture()
     return this.#byId.get(id) ?? null
   }
 
   observe(filter: ItemFilter): Observable<Item[]> {
     const own = copyFilter(filter)
-    const relevant = this.#relevant(own)
-    return this.#query(`items:${JSON.stringify(own)}`, () => this.#select(own), () => relevant.every((s) => s.firstSettled))
+    return this.#query(`items:${JSON.stringify(own)}`, () => this.#select(own), () => this.#pictured)
   }
 
   observeItem(id: string): Observable<Item | null> {
-    return this.#query(`item:${JSON.stringify(id)}`, () => this.#byId.get(id) ?? null, () => this.#allSettled())
+    return this.#query(`item:${JSON.stringify(id)}`, () => this.#byId.get(id) ?? null, () => this.#pictured)
   }
 
   // --- Relations ---
 
   async getRelatedItems(itemId: string, predicate?: string, options?: RelatedItemsOptions): Promise<Item[]> {
-    await this.#firstAttempts(this.#sources)
+    await this.#firstPicture()
     return findRelatedItems(itemId, this.#items, predicate, options)
   }
 
   observeRelatedItems(itemId: string, predicate?: string, options?: RelatedItemsOptions): Observable<Item[]> {
     const own = options ? { ...options } : undefined
     const key = `related:${JSON.stringify([itemId, predicate ?? null, own ?? null])}`
-    return this.#query(key, () => findRelatedItems(itemId, this.#items, predicate, own), () => this.#allSettled())
+    return this.#query(key, () => findRelatedItems(itemId, this.#items, predicate, own), () => this.#pictured)
   }
 
   // --- Users ---
 
   async getUser(id: string): Promise<User | null> {
-    await this.#firstAttempts(this.#sources)
+    await this.#firstPicture()
     return this.#users.get(id) ?? null
   }
 
@@ -250,6 +248,9 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
   #load(source: Runtime): Promise<void> {
     if (this.#disposed) return Promise.resolve()
     if (source.inflight) return source.inflight.done
+    // During the first load each source answers once; a further request
+    // of a source that has answered starts after the first picture.
+    if (!this.#pictured && source.firstSettled) return this.#defer(source)
     if (source.timer !== null) clearTimeout(source.timer)
     source.timer = null
     // Registered, with the promise callers wait for, before the transport
@@ -277,9 +278,23 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     return inflight.done
   }
 
+  #defer(source: Runtime): Promise<void> {
+    if (!source.deferred) {
+      let start = () => {}
+      const done = new Promise<void>((resolve) => {
+        start = () => {
+          source.deferred = null
+          resolve(this.#load(source))
+        }
+      })
+      source.deferred = { done, start }
+    }
+    return source.deferred.done
+  }
+
   /** Plans the next interval request, counted from the end of the last one. */
   #plan(source: Runtime): void {
-    if (this.#disposed || source.intervalMs === undefined || source.inflight || source.timer !== null) return
+    if (this.#disposed || !this.#pictured || source.intervalMs === undefined || source.inflight || source.timer !== null) return
     source.timer = setTimeout(() => {
       source.timer = null
       // A hidden page rests; becoming visible asks at once (#watchVisibility).
@@ -300,9 +315,9 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
 
   /** One request, ended by its answer, the timeout or dispose. Never rejects. */
   async #fetchDocument(source: Runtime, controller: AbortController, conditional: boolean): Promise<Outcome> {
-    const timer = setTimeout(() => controller.abort(new DOMException("timeout", "TimeoutError")), this.#timeoutMs)
+    const timer = setTimeout(() => controller.abort(new DOMException("timeout", "TimeoutError")), source.timeoutMs)
     const stopped = new Promise<Outcome>((resolve) => {
-      const onAbort = () => resolve(failure("network", abortMessage(controller.signal.reason, this.#timeoutMs)))
+      const onAbort = () => resolve(failure("network", abortMessage(controller.signal.reason, source.timeoutMs)))
       if (controller.signal.aborted) onAbort()
       else controller.signal.addEventListener("abort", onAbort, { once: true })
     })
@@ -315,7 +330,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
 
   async #request(source: Runtime, signal: AbortSignal, conditional: boolean): Promise<Outcome> {
     // The 304 answers exactly what was sent: remember which state that was.
-    const sent = conditional ? source.held : null
+    const sent = conditional ? source.shown : null
     const headers = conditionalHeaders(sent?.validators)
     const confirms = Object.keys(headers).length > 0 ? sent : null
     let response: Response
@@ -363,27 +378,26 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
    * request: the race in #fetchDocument ends it by its answer, the timeout
    * or dispose, whichever comes first, and a later answer reaches nothing.
    * Only then can the next request of the source start. Answers "reload"
-   * when a 304 confirmed a state that is no longer the held one.
+   * when a 304 confirmed a state that is no longer the shown one.
    */
   #commit(source: Runtime, outcome: Outcome): "done" | "reload" {
     if (this.#disposed) return "done"
-    if (outcome.kind === "not-modified" && outcome.confirms !== null && outcome.confirms !== source.held) return "reload"
-    // Whether the first load was over before this answer (#choose).
-    const settled = this.#allSettled()
+    if (outcome.kind === "not-modified" && outcome.confirms !== null && outcome.confirms !== source.shown) return "reload"
     source.inflight = null
-    if (outcome.kind === "document") {
-      source.latest = this.#prepare(source, outcome.document)
-      source.lastError = null
+    if (outcome.kind === "error") {
+      source.lastError = outcome.error
     } else if (outcome.kind === "not-modified") {
       this.#confirm(source, outcome.confirms)
     } else {
-      source.lastError = outcome.error
+      source.lastError = null
+      const prepared = this.#prepare(source, outcome.document)
+      if (this.#pictured) this.#offer(source, prepared)
+      else source.first = prepared
     }
-    if (!source.firstSettled) {
-      source.firstSettled = true
-      source.settleFirst()
-    }
-    this.#resolve(settled)
+    source.firstSettled = true
+    if (!this.#pictured && this.#sources.every((s) => s.firstSettled)) this.#drawFirstPicture()
+    for (const each of this.#sources) this.#updateStatus(each)
+    this.#rebuild()
     this.#changed()
     return "done"
   }
@@ -391,7 +405,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
   /** Freezes the items of a document; an item with unchanged content keeps its object. */
   #prepare(source: Runtime, document: Checked): Prepared {
     const known = new Map<string, { key: string | undefined; item: Item }>()
-    for (const other of [source.held, source.latest, source.shown]) {
+    for (const other of [source.first, source.shown, source.waiting]) {
       if (!other) continue
       for (const item of other.items) known.set(item.id, { key: other.keys.get(item.id), item })
     }
@@ -408,7 +422,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
 
   /**
    * A 304 answers the validators that were sent, for the state that is
-   * still held (#commit): that state is current, and a newer document that
+   * still shown (#commit): that state is current, and a newer document that
    * waits is outdated. Without validators sent, a 304 answers nothing we
    * asked; it is an error and drops nothing.
    */
@@ -417,83 +431,95 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
       source.lastError = { kind: "http", message: "HTTP status 304 without validators sent", httpStatus: 304 }
       return
     }
-    source.latest = confirms
+    source.waiting = null
     source.lastError = null
   }
 
   /**
-   * The picture (spec 13, "Ids und Kollisionen"), computed afresh after
-   * every answer from what each source holds and its newest document, in
-   * configuration order. Repeated until it stays the same, because what a
-   * later source shows can bar an earlier one.
+   * Spec 13, rule 1: once every source ended its first attempt, one pass in
+   * configuration order over the first answers. A document applies unless
+   * it brings an id a source accepted before it; otherwise it waits.
+   * Afterwards the loads asked for in the meantime start.
    */
-  #resolve(settled: boolean): void {
-    let view = this.#sources.map((s) => s.shown)
-    let blocks: (Conflict | null)[] = []
-    for (let round = 0; round <= this.#sources.length; round++) {
-      const next = this.#choose(view, settled)
-      const same = next.picks.every((pick, i) => pick === view[i])
-      view = next.picks
-      blocks = next.blocks
-      if (same) break
+  #drawFirstPicture(): void {
+    this.#pictured = true
+    for (const source of this.#sources) {
+      const first = source.first
+      source.first = null
+      if (!first) continue
+      if (this.#conflict(source, first)) source.waiting = first
+      else this.#show(source, first)
     }
-    const now = new Date().toISOString()
-    this.#sources.forEach((source, i) => {
-      source.shown = view[i]
-      if (source.shown) {
-        source.held = source.shown
-        source.shown.takenAt ??= now
-      }
-      const block = blocks[i]
-      source.collision = source.latest && source.shown !== source.latest && block
-        ? { kind: "collision", message: `id ${block.id} is held by source ${block.other.id}`, itemId: block.id, otherSource: block.other.id }
-        : null
-      this.#updateStatus(source)
-    })
-    this.#rebuild()
+    this.#settlePicture()
+    for (const source of this.#sources) {
+      if (source.deferred) source.deferred.start()
+      else this.#plan(source)
+    }
   }
 
   /**
-   * One round of the choice. For each source its newest document, else
-   * its held one, applies when it collides with nothing chosen before it
-   * and is not barred by what a later source showed in the previous round.
-   * A change (a document other than the held one) is always barred that
-   * way; once every source ended its first attempt, every document is.
-   * Before that, an unchanged state wins by configuration order, so the
-   * first load does not depend on the order of arrival.
+   * Spec 13, rules 2 and 3: a new document applies as a whole when no other
+   * source shows one of its ids; otherwise it waits and its source keeps
+   * what it shows. Whenever what a source shows changes, the waiting
+   * documents are tried again in configuration order until none applies.
+   * Every step makes one waiting document current, so this ends.
    */
-  #choose(previous: (Prepared | null)[], settled: boolean): { picks: (Prepared | null)[]; blocks: (Conflict | null)[] } {
-    const chosen: Claims = { items: new Map(), users: new Map() }
-    const picks: (Prepared | null)[] = []
-    const blocks: (Conflict | null)[] = []
-    this.#sources.forEach((source, index) => {
-      const later: Claims = { items: new Map(), users: new Map() }
-      for (let i = this.#sources.length - 1; i > index; i--) claim(later, previous[i], this.#sources[i])
-      let pick: Prepared | null = null
-      let block: Conflict | null = null
-      for (const doc of source.latest === source.held ? [source.latest] : [source.latest, source.held]) {
-        if (!doc) continue
-        const barred = settled || (source.held !== null && doc !== source.held)
-        const conflict = firstConflict(doc, chosen) ?? (barred ? firstConflict(doc, later) : null)
-        if (!conflict) {
-          pick = doc
-          break
-        }
-        if (doc === source.latest) block = conflict
-      }
-      claim(chosen, pick, source)
-      picks.push(pick)
-      blocks.push(block)
-    })
-    return { picks, blocks }
-  }
-
-  #updateStatus(source: Runtime): void {
-    if (!source.firstSettled) {
-      this.#setStatus(source, { id: source.id, state: "loading" })
+  #offer(source: Runtime, document: Prepared): void {
+    if (this.#conflict(source, document)) {
+      source.waiting = document
       return
     }
-    const error = source.lastError ?? source.collision
+    this.#show(source, document)
+    for (let taken = true; taken;) {
+      taken = false
+      for (const waiting of this.#sources) {
+        if (waiting.waiting && !this.#conflict(waiting, waiting.waiting)) {
+          this.#show(waiting, waiting.waiting)
+          taken = true
+          break
+        }
+      }
+    }
+  }
+
+  #show(source: Runtime, document: Prepared): void {
+    source.shown = document
+    source.waiting = null
+    document.takenAt ??= new Date().toISOString()
+  }
+
+  /** The first id of a document another source shows: an item id, or a user id with other content. */
+  #conflict(source: Runtime, document: Prepared): Conflict | null {
+    for (const id of document.keys.keys()) {
+      for (const other of this.#sources) {
+        if (other !== source && other.shown?.keys.has(id)) return { other, id }
+      }
+    }
+    for (const [id, key] of document.userKeys) {
+      for (const other of this.#sources) {
+        const theirs = other === source ? undefined : other.shown?.userKeys.get(id)
+        if (theirs !== undefined && theirs !== key) return { other, id }
+      }
+    }
+    return null
+  }
+
+  /**
+   * The status of a source. Before the first picture: `loading`, or
+   * `failed` once its first attempt failed. Afterwards the error of the
+   * last attempt comes before a waiting document's `collision`.
+   */
+  #updateStatus(source: Runtime): void {
+    if (!this.#pictured) {
+      const error = source.firstSettled ? source.lastError : null
+      this.#setStatus(source, error ? { id: source.id, state: "failed", error } : { id: source.id, state: "loading" })
+      return
+    }
+    const conflict = source.waiting ? this.#conflict(source, source.waiting) : null
+    const collision: SourceError | null = conflict
+      ? { kind: "collision", message: `id ${conflict.id} is shown by source ${conflict.other.id}`, itemId: conflict.id, otherSource: conflict.other.id }
+      : null
+    const error = source.lastError ?? collision
     const lastGoodAt = source.shown?.takenAt
     this.#setStatus(source, {
       id: source.id,
@@ -538,23 +564,14 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
 
   // --- Reading helpers ---
 
-  #relevant(filter: ItemFilter): readonly Runtime[] {
-    return filter.source === undefined ? this.#sources : this.#sources.filter((s) => s.id === filter.source)
-  }
-
   #select(filter: ItemFilter): Item[] {
     const matching = this.#items.filter((item) =>
       (filter.source === undefined || item._source === filter.source) && matchesFilter(item, filter))
     return applyPagination(matching, filter.limit, filter.offset)
   }
 
-  #allSettled(): boolean {
-    return this.#sources.every((s) => s.firstSettled)
-  }
-
-  async #firstAttempts(sources: readonly Runtime[]): Promise<void> {
-    if (!this.#started) return
-    await Promise.all(sources.map((s) => s.firstAttempt))
+  async #firstPicture(): Promise<void> {
+    if (this.#started) await this.#picture
   }
 
   // --- Observables ---
@@ -649,26 +666,6 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
   }
 }
 
-/** Adds the ids of a document to the claims. */
-function claim(claims: Claims, doc: Prepared | null, owner: Runtime): void {
-  if (!doc) return
-  for (const id of doc.keys.keys()) claims.items.set(id, owner)
-  for (const [id, key] of doc.userKeys) claims.users.set(id, { key, owner })
-}
-
-/** The first id of a document that the claims hold: an item id, or a user id with other content. */
-function firstConflict(doc: Prepared, claims: Claims): Conflict | null {
-  for (const id of doc.keys.keys()) {
-    const other = claims.items.get(id)
-    if (other) return { other, id }
-  }
-  for (const [id, key] of doc.userKeys) {
-    const other = claims.users.get(id)
-    if (other && other.key !== key) return { other: other.owner, id }
-  }
-  return null
-}
-
 // --- Configuration ---
 
 interface SourceConfig {
@@ -676,6 +673,7 @@ interface SourceConfig {
   url: string
   transform: ((raw: unknown) => unknown) | undefined
   intervalMs: number | undefined
+  timeoutMs: number | undefined
 }
 
 const MIN_INTERVAL_MS = 10_000
@@ -686,7 +684,7 @@ function readSources(value: unknown): SourceConfig[] {
   const ids = new Set<string>()
   return value.map((source: unknown, index) => {
     if (typeof source !== "object" || source === null) throw new TypeError(`sources[${index}] is not an object`)
-    const { id, url, transform, intervalMs } = source as Record<string, unknown>
+    const { id, url, transform, intervalMs, timeoutMs } = source as Record<string, unknown>
     if (typeof id !== "string" || id === "") throw new TypeError(`sources[${index}].id must be a non-empty string`)
     if (ids.has(id)) throw new TypeError(`source id "${id}" appears twice`)
     ids.add(id)
@@ -697,11 +695,11 @@ function readSources(value: unknown): SourceConfig[] {
     if (intervalMs !== undefined && (typeof intervalMs !== "number" || !Number.isInteger(intervalMs) || intervalMs < MIN_INTERVAL_MS)) {
       throw new TypeError(`sources[${index}].intervalMs must be an integer of at least ${MIN_INTERVAL_MS}`)
     }
-    return { id, url, transform: bound, intervalMs }
+    return { id, url, transform: bound, intervalMs, timeoutMs: positiveInteger(timeoutMs, undefined, `sources[${index}].timeoutMs`) }
   })
 }
 
-function positiveInteger(value: unknown, fallback: number, name: string): number {
+function positiveInteger<F extends number | undefined>(value: unknown, fallback: F, name: string): number | F {
   if (value === undefined) return fallback
   if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) throw new TypeError(`${name} must be a positive integer`)
   return value
