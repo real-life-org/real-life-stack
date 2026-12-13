@@ -130,6 +130,35 @@ describe("loading one source", () => {
   })
 })
 
+describe("before init() (review #664, round 3)", () => {
+  it("getters wait for the first picture also when called before init(), and nothing is loaded", async () => {
+    connect()
+    const all = connector.observe({})
+    let done = false
+    const items = connector.getItems().then((v) => { done = true; return v })
+    const one = connector.getItem("one")
+    const related = connector.getRelatedItems("one")
+    const user = connector.getUser("lab")
+    await settle()
+    expect(done).toBe(false)
+    expect(all.loaded).toBe(false)
+    expect(http.requests).toHaveLength(0)
+    await connector.init()
+    http.reply(URL_A, json(doc([item("one")], [{ id: "lab" }])))
+    expect((await items).map((i) => i.id)).toEqual(["one"])
+    expect((await one)?.id).toBe("one")
+    expect(await related).toEqual([])
+    expect(await user).toEqual({ id: "lab" })
+  })
+
+  it("dispose releases getters called before init()", async () => {
+    connect()
+    const items = connector.getItems()
+    await connector.dispose()
+    await expect(items).resolves.toEqual([])
+  })
+})
+
 describe("reading", () => {
   const near = { type: "Point", coordinates: [9.5, 48.6] }
   const items = [

@@ -88,4 +88,4 @@ Jeder Versuch endet, was immer dabei geworfen wird; danach gilt er als abgeschlo
 3. Wird ein Observable mit dem ersten Stand zugleich geladen, MUSS ein Beobachter genau einmal benachrichtigt werden.
 4. `observeSourceStatus()` ist von Anfang an geladen: Der Status selbst sagt mit `loading`, dass der erste Versuch noch läuft.
 5. Solange jemand eine Abfrage abonniert, liefert dieselbe Abfrage dasselbe Observable, gleich in welcher Reihenfolge ihre Felder stehen. `limit` und `offset` wirken in `observe` und `getItems` gleich, wie `applyPagination` aus `data-interface` sie anwendet.
-6. `init()` startet die Abfragen und wartet nicht auf das Netz. `getItems`, `getItem`, `getRelatedItems` und `getUser` warten auf das erste Bild.
+6. `init()` startet die Abfragen und wartet nicht auf das Netz. `getItems`, `getItem`, `getRelatedItems` und `getUser` warten auf das erste Bild, auch wenn sie vor `init()` gerufen werden; ohne `init()` lädt nichts. `dispose()` löst wartende Aufrufe.

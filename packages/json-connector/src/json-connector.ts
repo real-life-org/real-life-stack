@@ -601,8 +601,9 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     return applyPagination(matching, filter.limit, filter.offset)
   }
 
+  /** Getters wait for the first picture, also when called before init(); dispose releases them. */
   async #firstPicture(): Promise<void> {
-    if (this.#started) await this.#picture
+    await this.#picture
   }
 
   // --- Observables ---
