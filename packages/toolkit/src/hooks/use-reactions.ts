@@ -209,8 +209,21 @@ export function useReactions(itemId: string): UseReactionsResult {
     const requestId = ++latestRef.current
     const isSameEmoji = myReaction === emoji
     const fuer = anfrage
-    const setPending = (next: { emoji: string | null; writtenId?: string } | null | ((c: { emoji: string | null; writtenId?: string } | null | undefined) => { emoji: string | null; writtenId?: string } | null)) => setBound(fuer, next as never)
+    type Pending = { emoji: string | null; writtenId?: string } | null
+    const setPending = (next: Pending | ((c: Pending | undefined) => Pending)) => setBound(fuer, next as never)
     setPending({ emoji: isSameEmoji ? null : emoji })
+    // Eine einzige Abschlussstelle (finally): Nur wenn alle Schreibvorgaenge
+    // dieses Klicks gelungen sind, bleibt der optimistische Eintrag stehen, bis
+    // der gespeicherte Stand ihn einholt. Jeder andere Ausgang — Lesefehler,
+    // Schreibfehler, Abbruch wegen fremder Anmeldung, fehlende Anmeldung —
+    // nimmt ihn zurueck. Ueberholt ein neuerer Klick, hat der ihn ersetzt.
+    let gelungen = false
+
+    // Unmittelbar vor JEDEM Schreibaufruf: Ist noch der Mensch angemeldet, der
+    // geklickt hat? Sonst bricht der Klick ab. Zwischen dieser Pruefung und
+    // dem Schreiben bleibt ein Fenster, das nur der Connector schliessen kann.
+    let userId = currentUserId
+    const nochDerselbe = async () => !isAuthenticatable(connector) || (await connector.getCurrentUser())?.id === userId
 
     // Which step a thrown error belongs to: reading, or writing the new reaction.
     let stage: "read" | "write" = "read"
@@ -218,40 +231,30 @@ export function useReactions(itemId: string): UseReactionsResult {
       const existingReactions = await writableConnector.getRelatedItems(itemId, "reactsTo", { direction: "to" })
       if (latestRef.current !== requestId) return
 
-      let userId = currentUserId
       if (userId === undefined && isAuthenticatable(connector)) {
         userId = (await connector.getCurrentUser())?.id
-        if (userId === undefined) {
-          if (latestRef.current === requestId) setPending(null)
-          return
-        }
+        if (userId === undefined) return
       }
       // One reaction per user: all own items go, not just one — a leftover
       // would bring the reaction back after the overlay drops.
       const existingMine = userId ? existingReactions.filter((r) => isOwnReactionToClean(r) && r.createdBy === userId) : []
       if (latestRef.current !== requestId) return
-      // Geschrieben wird nur unter der Anmeldung, unter der geklickt wurde:
-      // Hat sich inzwischen ein anderer Mensch angemeldet, wird verworfen.
-      // Ein kleines Fenster zwischen dieser Pruefung und dem Schreiben bleibt.
-      const nochDerselbe = async () => !isAuthenticatable(connector) || (await connector.getCurrentUser())?.id === userId
-      if (existingMine.length > 0 && !(await nochDerselbe())) return
 
       // Try every delete; one that fails must not hide the others, and no new
       // reaction is written on top of a leftover.
       const failedDeletes: string[] = []
       const causes: unknown[] = []
       for (const mine of existingMine) {
+        if (!(await nochDerselbe())) return
         await writableConnector.deleteItem(mine.id).catch((cause: unknown) => { failedDeletes.push(mine.id); causes.push(cause) })
-        if (latestRef.current !== requestId) break
+        if (latestRef.current !== requestId) return
       }
       if (failedDeletes.length > 0) {
         if (latestRef.current === requestId) {
-          setPending(null)
           setFailure(fuer, { emoji, readFailed: false, failedDeletes, writeFailed: !isSameEmoji, causes })
         }
         return
       }
-      if (latestRef.current !== requestId) return
 
       if (!isSameEmoji) {
         if (!(await nochDerselbe())) return
@@ -268,13 +271,15 @@ export function useReactions(itemId: string): UseReactionsResult {
           setPending((current) => (current && current.emoji === emoji ? { ...current, writtenId: written.id } : current ?? null))
         }
       }
+      gelungen = true
       if (latestRef.current === requestId) setFailure(fuer, null)
     } catch (cause) {
-      // The overlay drops, so the pills show the stored state; `error` says what failed.
+      // The overlay drops (finally), so the pills show the stored state; `error` says what failed.
       if (latestRef.current === requestId) {
-        setPending(null)
         setFailure(fuer, { emoji, readFailed: stage === "read", failedDeletes: [], writeFailed: stage === "write", causes: [cause] })
       }
+    } finally {
+      if (!gelungen && latestRef.current === requestId) setPending(null)
     }
   }, [connector, itemId, anfrage, myReaction, currentUserId, setBound, setFailure])
 

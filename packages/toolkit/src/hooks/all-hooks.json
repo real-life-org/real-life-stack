@@ -582,7 +582,7 @@
             "docs/spec/08-relation-records.md"
           ],
           "source": "packages/toolkit/src/hooks/use-reactions.ts",
-          "line": 328
+          "line": 333
         },
         {
           "name": "useRelationRecords",
@@ -642,7 +642,7 @@
             "docs/spec/08-relation-records.md"
           ],
           "source": "packages/toolkit/src/hooks/use-votes.ts",
-          "line": 476
+          "line": 481
         }
       ]
     },

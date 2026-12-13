@@ -384,20 +384,23 @@ export function useVotes(statementId: string): UseVotesResult {
     const requestId = ++latestRef.current
     const fuer = eigeneAnfrage
     const setPending = (next: { value: VoteValue | null; contentHash: string } | null) => setBound(fuer, next)
-    // Geschrieben wird nur unter der Anmeldung, unter der geklickt wurde: Hat
-    // sich inzwischen ein anderer Mensch angemeldet, wird die Aktion verworfen.
+    // Unmittelbar vor JEDEM Schreibaufruf: Ist noch der Mensch angemeldet, der
+    // geklickt hat? Sonst bricht der Klick ab. Zwischen dieser Pruefung und
+    // dem Schreiben bleibt ein Fenster, das nur der Connector schliessen kann.
     const nochDerselbe = async (userId: string) => (await connector.getCurrentUser())?.id === userId
     // Optimistic feedback from the rendered state; the WRITE decision below
     // uses freshly read records, so serialized double-clicks resolve against
     // the true current stance, not a stale render.
     setPending({ value: myVote === value ? null : value, contentHash })
+    // Eine einzige Abschlussstelle (finally): Nur wenn alle Schreibvorgaenge
+    // gelungen sind, bleibt der Eintrag stehen, bis der gespeicherte Stand ihn
+    // einholt; jeder andere Ausgang nimmt ihn zurueck. Ueberholt ein neuerer
+    // Klick, hat der ihn ersetzt.
+    let gelungen = false
 
     try {
       const userId = currentUserId ?? (await connector.getCurrentUser())?.id
-      if (userId === undefined) {
-        if (latestRef.current === requestId) setPending(null)
-        return
-      }
+      if (userId === undefined) return
       const freshRecords = await connector.getRelationRecords({
         predicate: VOTE_PREDICATE,
         to: `item:${statementId}`,
@@ -406,11 +409,8 @@ export function useVotes(statementId: string): UseVotesResult {
       const existingMine = votesFromRelationRecords(freshRecords)
         .find((vote) => vote.voterId === userId)
 
-      if (!(await nochDerselbe(userId))) {
-        setPending(null)
-        return
-      }
       if (existingMine) {
+        if (!(await nochDerselbe(userId))) return
         if (existingMine.value === value && existingMine.contentHash === contentHash) {
           // Same stance on the same wording again — withdraw the own vote.
           if (latestRef.current === requestId) setPending({ value: null, contentHash })
@@ -420,8 +420,10 @@ export function useVotes(statementId: string): UseVotesResult {
           // the OWN record — the canonical id stays stable.
           await connector.updateRelationRecord(existingMine.recordId, { fields: { value, contentHash } })
         }
+        gelungen = true
         return
       }
+      if (!(await nochDerselbe(userId))) return
       const created = await connector.createRelationRecord(voteRecordInput(userId, statementId, value, contentHash))
       // Idempotent create returns a PRE-EXISTING canonical record UNCHANGED —
       // including one with an invalid or missing fields.value (or a stale
@@ -432,8 +434,11 @@ export function useVotes(statementId: string): UseVotesResult {
         if (!(await nochDerselbe(userId))) return
         await connector.updateRelationRecord(created.id, { fields: { value, contentHash } })
       }
+      gelungen = true
     } catch {
-      if (latestRef.current === requestId) setPending(null)
+      // Write or read failed: the overlay drops (finally).
+    } finally {
+      if (!gelungen && latestRef.current === requestId) setPending(null)
     }
   }, [connector, statementId, contentHash, myVote, currentUserId, eigeneAnfrage, setBound])
 
@@ -528,16 +533,16 @@ export function useVoteUsers(statementId: string, enabled = true): UseVoteUsersR
     if (fehlend.length === 0) return
     let cancelled = false
     ;(async () => {
-      const neu = new Map(names)
-      for (const id of fehlend) {
+      // Unabhaengige Nachfragen laufen parallel; scheitert eine, steht dort die Id.
+      const aufgeloest = await Promise.all(fehlend.map(async (id) => {
         try {
           const user = hasUserLookup(connector) ? await connector.getUser(id) : null
-          neu.set(id, { displayName: user?.displayName ?? id, avatarUrl: user?.avatarUrl })
+          return [id, { displayName: user?.displayName ?? id, avatarUrl: user?.avatarUrl }] as const
         } catch {
-          neu.set(id, { displayName: id })
+          return [id, { displayName: id }] as const
         }
-      }
-      if (!cancelled) setAufgeloest(anfrage, neu)
+      }))
+      if (!cancelled) setAufgeloest(anfrage, new Map([...names, ...aufgeloest]))
     })()
     return () => { cancelled = true }
   }, [anfrage, connector, recordsObservable, votes, names, setAufgeloest])
