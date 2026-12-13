@@ -769,6 +769,51 @@ describe("Stimmen: erstes Lesen, eigene Stimme, Nachpruefung", () => {
     expect(namen.at(-1)).toEqual({ loading: false, ids: "u2,u3" })
   })
 
+  it("useVoteUsers: scheitert eine Nachfrage, steht dort die Id, bei der anderen der Name", async () => {
+    const w = await welt(() => [stimme("v-timo", "u2"), stimme("v-lea", "u3")])
+    const getUser = w.mock.getUser.bind(w.mock)
+    Object.assign(w.mock, { getUser: (id: string) => (id === "u3" ? Promise.reject(new Error("unbekannt")) : getUser(id)) })
+    const namenListe: Array<Record<string, string>> = []
+    function Namen() {
+      const r = useVoteUsers("s1")
+      const eintrag = Object.fromEntries(r.data.map((u) => [u.id, u.displayName]))
+      useLayoutEffect(() => { namenListe.push(eintrag) })
+      return null
+    }
+    await zeige(w.mock, <Namen />)
+    await eingeschwungen()
+    expect(namenListe.at(-1)).toEqual({ u2: "Timo", u3: "u3" })
+  })
+
+  it("Stimmen-Reparatur: die Anmeldung wechselt vor der Reparatur — kein Update, die optimistische Stimme ist weg", async () => {
+    const w = await welt(() => [])
+    const intern = w.mock as unknown as { users: Array<{ id: string }>; currentUser: unknown }
+    // Der idempotente Create liefert einen vorhandenen, reparaturbeduerftigen
+    // Datensatz; danach meldet sich still ein anderer Mensch an.
+    Object.assign(w.mock, {
+      createRelationRecord: async () => {
+        intern.currentUser = intern.users.find((u) => u.id === "u2")
+        return { ...stimme("v-ich", "u1"), fields: { value: "purple", contentHash: HASH } }
+      },
+    })
+    const repariert = vi.spyOn(w.mock, "updateRelationRecord")
+    let stimmeAb: ((v: "red") => Promise<void>) | null = null
+    const meine: Array<string | undefined> = []
+    function Aktion() {
+      const r = useVotes("s1")
+      stimmeAb = r.vote as never
+      const eintrag = r.data.myVote
+      useLayoutEffect(() => { meine.push(eintrag) })
+      return null
+    }
+    await zeige(w.mock, <Aktion />)
+    await eingeschwungen()
+    await act(async () => { await stimmeAb!("red") })
+    await eingeschwungen()
+    expect(repariert).not.toHaveBeenCalled()
+    expect(meine.at(-1)).toBeUndefined()
+  })
+
   // Runde 4: „erstes Lesen abgeschlossen“ = Quelle geladen UND (leer ODER
   // Erstpruefung dieses Stands durch), gebunden an die konkrete Abfrage.
   it("leere Ladevorgabe, dann eine fremde Stimme bei angehaltener Pruefung: laedt durchgehend, bis die Pruefung durch ist", async () => {
@@ -973,6 +1018,79 @@ describe("Optimistische Aktion: jeder Ausgang nimmt den Eintrag zurueck", () => 
     await ruhe()
     expect(geschrieben).not.toHaveBeenCalled()
     expect(meine.at(-1)).toBe(false)
+  })
+
+  /**
+   * Teilweise ausgefuehrt (Runde 8): Endet ein Klick, nachdem schon etwas
+   * geschrieben wurde, steht im Fehler, was geschah und was ausfiel. Die
+   * Sitzung wechselt hier STILL (der Connector meldet sich unter einem
+   * anderen Menschen, die Oberflaeche weiss es noch nicht) — so bleibt die
+   * Anfrage von u1 aktiv und ihr Fehler sichtbar.
+   */
+  describe("teilweise ausgefuehrt: das Fehlerfeld sagt, was geschah", () => {
+    const reaktion = (id: string, emoji = "👍") => ({ id, type: "reaction", createdBy: "u1", createdAt: "2026-12-01T10:00:00.000Z", data: { emoji }, relations: [{ predicate: "reactsTo", target: "item:p1" }] }) as Item
+    let fehler: unknown = null
+    function MitFehler() {
+      const r = useReactions("p1")
+      reagiere = r.react
+      fehler = r.error
+      return null
+    }
+    async function gespeichert(mock: MockConnector) {
+      return (await mock.getRelatedItems("p1", "reactsTo", { direction: "to" })).map((r) => r.id).sort()
+    }
+    function nachErsterLoeschung(mock: MockConnector, danach: () => void) {
+      const loesche = mock.deleteItem.bind(mock)
+      let erste = true
+      Object.assign(mock, {
+        deleteItem: async (id: string) => {
+          await loesche(id)
+          if (erste) { erste = false; danach() }
+        },
+      })
+    }
+    const stillAuf = (mock: MockConnector, id: string) => {
+      const intern = mock as unknown as { users: Array<{ id: string }>; currentUser: unknown }
+      intern.currentUser = intern.users.find((u) => u.id === id)
+    }
+
+    it("👍 → 🎉: die Loeschung gelingt, vor dem Anlegen wechselt die Anmeldung", async () => {
+      const { mock } = await reaktionsWelt([reaktion("r-a")])
+      nachErsterLoeschung(mock, () => stillAuf(mock, "u2"))
+      const angelegt = vi.spyOn(mock, "createItem")
+      await zeige(mock, <MitFehler />)
+      await ruhe()
+      await act(async () => { await reagiere!("🎉") })
+      await ruhe()
+      expect(angelegt).not.toHaveBeenCalled()
+      expect(await gespeichert(mock)).toEqual([])
+      expect(fehler).toMatchObject({ emoji: "🎉", readFailed: false, deleted: ["r-a"], failedDeletes: [], skippedDeletes: [], writeFailed: true, stoppedBy: "identity" })
+    })
+
+    it("👍 → 🎉: die Loeschung gelingt, die Pruefung vor dem Anlegen wirft", async () => {
+      const { mock } = await reaktionsWelt([reaktion("r-a")])
+      nachErsterLoeschung(mock, () => { Object.assign(mock, { getCurrentUser: async () => { throw new Error("Sitzung weg") } }) })
+      await zeige(mock, <MitFehler />)
+      await ruhe()
+      await act(async () => { await reagiere!("🎉") })
+      await ruhe()
+      expect(await gespeichert(mock)).toEqual([])
+      // Kein „nichts geaendert“: die alte Reaktion ist schon weg.
+      expect(fehler).toMatchObject({ emoji: "🎉", readFailed: false, deleted: ["r-a"], writeFailed: true, stoppedBy: "read" })
+    })
+
+    it("Wechsel zwischen zwei Loeschungen: der Rest bleibt, und der Fehler nennt ihn", async () => {
+      const { mock } = await reaktionsWelt([reaktion("r-a"), reaktion("r-b")])
+      nachErsterLoeschung(mock, () => stillAuf(mock, "u2"))
+      await zeige(mock, <MitFehler />)
+      await ruhe()
+      await act(async () => { await reagiere!("🎉") })
+      await ruhe()
+      const rest = await gespeichert(mock)
+      expect(rest).toHaveLength(1)
+      const geloescht = ["r-a", "r-b"].filter((id) => !rest.includes(id))
+      expect(fehler).toMatchObject({ emoji: "🎉", readFailed: false, deleted: geloescht, failedDeletes: [], skippedDeletes: rest, writeFailed: true, stoppedBy: "identity" })
+    })
   })
 
   it("Identitaetswechsel zwischen zwei Loeschungen: die zweite findet nicht statt", async () => {
