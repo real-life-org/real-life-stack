@@ -574,6 +574,48 @@ describe("broken loggers and other inputs (review #664, round 4)", () => {
   })
 })
 
+describe("what the connector hands out cannot be changed (review #664, round 5)", () => {
+  const writeAttempts = (list: unknown[]) => {
+    expect(Object.isFrozen(list)).toBe(true)
+    expect(() => { (list as unknown[]).push("x") }).toThrow(TypeError)
+    expect(() => Object.defineProperty(list, "0", { get: () => "x" })).toThrow(TypeError)
+  }
+
+  it("every list: the first value, observe, observeRelatedItems, the status list and its entries, getItems, getRelatedItems", async () => {
+    const c = connect({ sources: [{ id: "a", url: URL_A }] })
+    const all = c.observe({})
+    writeAttempts(all.current as unknown[])
+    writeAttempts(c.observeSourceStatus().current)
+    await c.init()
+    http.reply(URL_A, json(doc(item("one"), { ...item("two"), relations: [{ predicate: "p", target: "item:one" }] })))
+    await settle()
+    writeAttempts(all.current as unknown[])
+    writeAttempts(c.observe({ limit: 1 }).current as unknown[])
+    writeAttempts(c.observeRelatedItems("one", "p", { direction: "to" }).current as unknown[])
+    const status = c.observeSourceStatus().current
+    writeAttempts(status)
+    expect(Object.isFrozen(status[0])).toBe(true)
+    writeAttempts(await c.getItems())
+    writeAttempts(await c.getRelatedItems("one", "p", { direction: "to" }))
+  })
+
+  it("a getter set on a handed-out list cannot run inside a publication (Astra's sequence)", async () => {
+    const c = connect({ sources: [{ id: "a", url: URL_A }] })
+    await c.init()
+    http.reply(URL_A, json(doc(item("v", "1"))))
+    await settle()
+    const list = c.observe({})
+    list.subscribe(() => {})
+    c.observeItem("v").subscribe(() => {})
+    expect(() => Object.defineProperty(list.current, "0", { get: () => { void c.dispose(); return undefined } })).toThrow(TypeError)
+    const done = c.refresh()
+    http.reply(URL_A, json(doc(item("v", "2"))))
+    await done
+    await settle()
+    expect(list.current[0].data.title).toBe("2")
+  })
+})
+
 describe("interval and timeout", () => {
   it("without intervalMs a source loads once and then only on refresh()", async () => {
     const c = connect()

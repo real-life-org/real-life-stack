@@ -211,7 +211,8 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
   async getItems(filter?: ItemFilter): Promise<Item[]> {
     const own = copyFilter(filter)
     await this.#firstPicture()
-    return this.#select(own)
+    // Frozen like every list the connector hands out; the DataInterface types it Item[].
+    return Object.freeze(this.#select(own)) as Item[]
   }
 
   async getItem(id: string): Promise<Item | null> {
@@ -232,7 +233,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
 
   async getRelatedItems(itemId: string, predicate?: string, options?: RelatedItemsOptions): Promise<Item[]> {
     await this.#firstPicture()
-    return findRelatedItems(itemId, this.#items, predicate, options)
+    return Object.freeze(findRelatedItems(itemId, this.#items, predicate, options)) as Item[]
   }
 
   observeRelatedItems(itemId: string, predicate?: string, options?: RelatedItemsOptions): Observable<Item[]> {
@@ -694,7 +695,13 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     if (active) return active as Observable<T>
     const connector = this
     const subscriptions = new Set<{ callback: (value: T) => void }>()
-    let value = compute()
+    // A list is frozen before it is handed out for the first time: no app
+    // code can put a getter on it that would run inside #publish.
+    const computeOut = (): T => {
+      const next = compute()
+      return (Array.isArray(next) ? Object.freeze(next) : next) as T
+    }
+    let value = computeOut()
     let loaded = isLoaded()
     let seen = this.#version
     // What the subscribers were told last (or read before subscribing).
@@ -703,7 +710,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     const update = (): boolean => {
       if (seen === connector.#version) return false
       seen = connector.#version
-      const nextValue = compute()
+      const nextValue = computeOut()
       const nextLoaded = isLoaded()
       const valueChanged = !shallowEqual(value, nextValue)
       const changed = valueChanged || nextLoaded !== loaded
