@@ -405,36 +405,41 @@ describe("Optimistische Reaktion gehoert zu Connector und Item", () => {
  */
 describe("Stimmen: erstes Lesen, eigene Stimme, Nachpruefung", () => {
   const AUSSAGE = item("s1", "statement", { text: "Wir pflanzen Obstbaeume." })
+  const AUSSAGE2 = item("s2", "statement", { text: "Wir bauen ein Hochbeet." })
   let HASH = ""
-  const stimme = (id: string, voter: string): RelationRecord => ({
-    id, predicate: "votesOn", from: `global:${voter}`, to: "item:s1",
-    fields: { value: "green", contentHash: HASH }, createdBy: voter, createdAt: "2026-12-01T10:00:00.000Z",
+  let HASH2 = ""
+  const stimme = (id: string, voter: string, aussage = "s1"): RelationRecord => ({
+    id, predicate: "votesOn", from: `global:${voter}`, to: `item:${aussage}`,
+    fields: { value: "green", contentHash: aussage === "s1" ? HASH : HASH2 }, createdBy: voter, createdAt: "2026-12-01T10:00:00.000Z",
   })
-  async function welt(start: (ich: string) => RelationRecord[]) {
+  async function welt(start: (ich: string) => RelationRecord[], { loaded = true, zweite = [] as RelationRecord[] } = {}) {
     HASH = (await itemContentHash(AUSSAGE))!
+    HASH2 = (await itemContentHash(AUSSAGE2))!
     const mock = new MockConnector(
-      { items: [AUSSAGE], users: [{ id: "u1", displayName: "Ich" }, { id: "u2", displayName: "Timo" }], groups: [{ id: "g", name: "Garten", data: {} }], groupMembers: { g: ["u1", "u2"] }, groupItems: { g: [AUSSAGE.id] } } as never,
+      { items: [AUSSAGE, AUSSAGE2], users: [{ id: "u1", displayName: "Ich" }, { id: "u2", displayName: "Timo" }, { id: "u3", displayName: "Lea" }], groups: [{ id: "g", name: "Garten", data: {} }], groupMembers: { g: ["u1", "u2", "u3"] }, groupItems: { g: [AUSSAGE.id, AUSSAGE2.id] } } as never,
       { allowFixtureAuthors: true },
     )
     mock.setCurrentGroup("g")
     await mock.init()
-    const records = createObservable<RelationRecord[]>(start("u1"))
+    const records = createObservable<RelationRecord[]>(start("u1"), loaded)
+    const records2 = createObservable<RelationRecord[]>(zweite.map((r) => ({ ...r, to: "item:s2", fields: { ...r.fields, contentHash: HASH2 } })), loaded)
     let halten = false
     const offen: Array<() => void> = []
     let namenHalten = false
     const offeneNamen: Array<() => void> = []
     const getUser = mock.getUser.bind(mock)
     Object.assign(mock, {
-      observeRelationRecords: () => records,
+      observeRelationRecords: (filter?: { to?: string }) => (filter?.to === "item:s2" ? records2 : records),
       verifyItemClaim: async () => "trusted",
       verifyRecordClaim: () => (halten ? new Promise((resolve) => { offen.push(() => resolve("trusted")) }) : Promise.resolve("trusted")),
       getUser: (id: string) => (namenHalten ? new Promise((resolve) => { offeneNamen.push(() => resolve(getUser(id))) }) : getUser(id)),
     })
     return {
-      mock, records,
+      mock, records, records2,
       halte: () => { halten = true },
       gibFrei: async () => { halten = false; await act(async () => { while (offen.length) offen.shift()!() }) },
       halteNamen: () => { namenHalten = true },
+      gibNamenFrei: async () => { namenHalten = false; await act(async () => { while (offeneNamen.length) offeneNamen.shift()!() }) },
     }
   }
   async function eingeschwungen() {
@@ -442,8 +447,8 @@ describe("Stimmen: erstes Lesen, eigene Stimme, Nachpruefung", () => {
   }
   type StimmStand = { loading: boolean; total: number; eigeneOffen: boolean }
   let stand: StimmStand[] = []
-  function StimmProbe() {
-    const r = useVotes("s1")
+  function StimmProbe({ aussage = "s1" }: { aussage?: string }) {
+    const r = useVotes(aussage)
     const eintrag = { loading: r.isLoading, total: r.data.total, eigeneOffen: r.myVotePending }
     useLayoutEffect(() => { stand.push(eintrag) })
     return null
@@ -496,8 +501,8 @@ describe("Stimmen: erstes Lesen, eigene Stimme, Nachpruefung", () => {
 
   type NamenStand = { loading: boolean; ids: string }
   let namen: NamenStand[] = []
-  function NamenProbe() {
-    const r = useVoteUsers("s1")
+  function NamenProbe({ an = true }: { an?: boolean }) {
+    const r = useVoteUsers("s1", an)
     const eintrag = { loading: r.isLoading, ids: r.data.map((u) => u.id).sort().join(",") }
     useLayoutEffect(() => { namen.push(eintrag) })
     return null
@@ -522,12 +527,71 @@ describe("Stimmen: erstes Lesen, eigene Stimme, Nachpruefung", () => {
     await eingeschwungen()
     expect(namen.at(-1)).toEqual({ loading: false, ids: "u1,u2" })
 
+    // Rueckname von u1 und zugleich ein unbekannter Waehler (u3): Dessen
+    // Namensanfrage ist wirklich offen, waehrend u1 schon verschwunden sein muss.
     w.halteNamen()
     namen = []
-    await act(async () => { w.records.set([stimme("v-timo", "u2")]) })
+    await act(async () => { w.records.set([stimme("v-timo", "u2"), stimme("v-lea", "u3")]) })
     await eingeschwungen()
     expect(namen.length).toBeGreaterThan(0)
     expect(namen.every((n) => !n.ids.split(",").includes("u1"))).toBe(true)
+    expect(namen.at(-1)).toMatchObject({ loading: true })
+    await w.gibNamenFrei()
+    await eingeschwungen()
+    expect(namen.at(-1)).toEqual({ loading: false, ids: "u2,u3" })
+  })
+
+  // Runde 4: „erstes Lesen abgeschlossen“ = Quelle geladen UND (leer ODER
+  // Erstpruefung dieses Stands durch), gebunden an die konkrete Abfrage.
+  it("leere Ladevorgabe, dann eine fremde Stimme bei angehaltener Pruefung: laedt durchgehend, bis die Pruefung durch ist", async () => {
+    const w = await welt(() => [], { loaded: false })
+    w.halte()
+    stand = []
+    namen = []
+    await zeige(w.mock, <><StimmProbe /><NamenProbe /></>)
+    await eingeschwungen()
+    await act(async () => { w.records.set([stimme("v-timo", "u2")]); w.records.markLoaded() })
+    await eingeschwungen()
+    expect(stand.every((s) => s.loading)).toBe(true)
+    expect(namen.every((n) => n.loading)).toBe(true)
+    await w.gibFrei()
+    await eingeschwungen()
+    expect(stand.at(-1)).toEqual({ loading: false, total: 1, eigeneOffen: false })
+    expect(namen.at(-1)).toEqual({ loading: false, ids: "u2" })
+  })
+
+  it("Wechsel der Aussage waehrend die Erstpruefung der neuen laeuft: der erste Commit der neuen laedt", async () => {
+    const w = await welt(() => [stimme("v-timo", "u2")], { zweite: [stimme("v-lea", "u3")] })
+    stand = []
+    await zeige(w.mock, <StimmProbe aussage="s1" />)
+    await eingeschwungen()
+    expect(stand.at(-1)).toEqual({ loading: false, total: 1, eigeneOffen: false })
+    w.halte()
+    stand = []
+    await zeige(w.mock, <StimmProbe aussage="s2" />)
+    await eingeschwungen()
+    expect(stand.length).toBeGreaterThan(0)
+    expect(stand.every((s) => s.loading)).toBe(true)
+    await w.gibFrei()
+    await eingeschwungen()
+    expect(stand.at(-1)).toEqual({ loading: false, total: 1, eigeneOffen: false })
+  })
+
+  it("Namensliste ab- und wieder einschalten, waehrend die Pruefung haengt: laedt, statt leer und fertig", async () => {
+    const w = await welt(() => [stimme("v-timo", "u2")])
+    namen = []
+    await zeige(w.mock, <NamenProbe an />)
+    await eingeschwungen()
+    expect(namen.at(-1)).toEqual({ loading: false, ids: "u2" })
+    await zeige(w.mock, <NamenProbe an={false} />)
+    w.halte()
+    namen = []
+    await zeige(w.mock, <NamenProbe an />)
+    await eingeschwungen()
+    expect(namen.every((n) => n.loading)).toBe(true)
+    await w.gibFrei()
+    await eingeschwungen()
+    expect(namen.at(-1)).toEqual({ loading: false, ids: "u2" })
   })
 })
 
