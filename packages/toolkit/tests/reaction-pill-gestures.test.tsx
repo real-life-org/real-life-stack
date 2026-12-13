@@ -83,12 +83,79 @@ describe("ReactionPill — Zahl-Klick vs. Reaktion", () => {
     const { host, root, created } = await mount([reaction("r1", "👍", "other")], onOpenDetails)
     const emoji = host.querySelector("[data-reaction-emoji]")
     expect(emoji).not.toBeNull()
+    // Mit canReact ist die Pille ein Umschalter.
+    expect(emoji!.parentElement!.getAttribute("aria-pressed")).toBe("false")
 
     await clickLike(emoji!)
 
     expect(created).toHaveLength(1)
     expect(onOpenDetails).not.toHaveBeenCalled()
 
+    await act(async () => root.unmount())
+    host.remove()
+  })
+})
+
+/**
+ * Ohne `canReact` (Lese-Connector: kein Schreiben, keine Anmeldung) bleiben
+ * vorhandene Reaktionen lesbar. Die primaere Aktivierung eines Emojis —
+ * Tippen, Enter, Leertaste — fuehrt dann auf die Liste der Reagierenden,
+ * nicht ins Leere (Spec 03: eine Flaeche bietet nur an, was wirkt).
+ */
+describe("ReactionPill — ohne canReact", () => {
+  async function mountLesend(onOpenDetails: (emoji?: string) => void) {
+    const related = createObservable<Item[]>([reaction("r1", "👍", "other")])
+    const reader = {
+      init: async () => {}, dispose: async () => {},
+      getItems: async () => [], observe: () => createObservable<Item[]>([]),
+      getItem: async () => null, observeItem: () => createObservable<Item | null>(null),
+      observeRelatedItems: () => related,
+      getRelatedItems: async () => related.current,
+    }
+    const host = document.createElement("div")
+    document.body.append(host)
+    const root = createRoot(host)
+    await act(async () => {
+      root.render(createElement(ConnectorProvider, { connector: reader as never },
+        createElement(ReactionBar, { itemId: "post-1", onOpenDetails })))
+    })
+    await act(async () => { await Promise.resolve() })
+    return { host, root }
+  }
+
+  it("Tippen auf das Emoji oeffnet die Liste der Reagierenden", async () => {
+    const onOpenDetails = vi.fn()
+    const { host, root } = await mountLesend(onOpenDetails)
+    const emoji = host.querySelector("[data-reaction-emoji]")
+    expect(emoji).not.toBeNull()
+    expect(host.querySelector("[aria-label='Reaktion hinzufügen'], [aria-label='Add reaction']")).toBeNull()
+
+    await clickLike(emoji!)
+
+    expect(onOpenDetails).toHaveBeenCalledWith("👍")
+    await act(async () => root.unmount())
+    host.remove()
+  })
+
+  it("Enter und Leertaste auf der Pille oeffnen die Liste der Reagierenden", async () => {
+    const onOpenDetails = vi.fn()
+    const { host, root } = await mountLesend(onOpenDetails)
+    const pille = host.querySelector("[data-reaction-emoji]")!.parentElement!
+
+    for (const key of ["Enter", " "]) {
+      await act(async () => { pille.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })) })
+    }
+
+    expect(onOpenDetails).toHaveBeenCalledTimes(2)
+    expect(onOpenDetails).toHaveBeenNthCalledWith(1, "👍")
+    await act(async () => root.unmount())
+    host.remove()
+  })
+
+  it("beschreibt sich nicht als Umschalter (kein aria-pressed), wenn sie nur die Liste oeffnet", async () => {
+    const { host, root } = await mountLesend(vi.fn())
+    const pille = host.querySelector("[data-reaction-emoji]")!.parentElement!
+    expect(pille.hasAttribute("aria-pressed")).toBe(false)
     await act(async () => root.unmount())
     host.remove()
   })

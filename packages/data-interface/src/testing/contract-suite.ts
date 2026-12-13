@@ -26,7 +26,9 @@ import {
   hasRelationRecords,
   hasRelationRecordWriter,
   hasItemClaimVerification,
+  hasRelations,
   isWritable,
+  sortNewestFirst,
 } from "../index.js"
 
 export interface ContractContext {
@@ -57,6 +59,16 @@ export interface ContractHarness {
   seedForeignItem?(context: ContractContext, item: { id: string; type: string; createdBy: string; data?: Record<string, unknown>; relations?: Item["relations"] }): Promise<void>
   /** Reason this harness cannot seed a foreign author — documents the gap. */
   cannotSeedForeignItem?: string
+  /**
+   * Plant items with a GIVEN `createdAt` directly in the store, bypassing
+   * the ingress — how stored or synced data reaches a connector. Needed for
+   * the shared order profile (reaktivitaet.md §8): equal instants, zone
+   * spellings, second 60. Without it the case is reported as skipped (with
+   * `cannotSeedStampedItems` as the reason, if given).
+   */
+  seedStampedItems?(context: ContractContext, items: Item[]): Promise<void>
+  /** Reason this harness cannot plant stamped items — documents the gap. */
+  cannotSeedStampedItems?: string
   /** A second space an item could be moved INTO, or null if unavailable. */
   movableTarget?(context: ContractContext): Promise<string | null>
   /**
@@ -203,6 +215,76 @@ export function describeDataInterfaceContract(name: string, harness: ContractHar
           expect(new Set([page1[0]!.id, page2[0]!.id])).toEqual(new Set([first.id, second.id]))
         })
       })
+      it("related items: newest first across both directions, then limit/offset (reaktivitaet §8)", async () => {
+        await withConnector(async ({ connector, currentUserId }) => {
+          if (!isWritable(connector) || !hasRelations(connector)) return
+          const type = unique("ct-related")
+          const predicate = unique("ct-rel")
+          // No pauses: a connector may stamp createdAt in whole seconds, so the
+          // three items can share an instant. The expected order is derived
+          // from what the connector actually stamped — newest first, ties by
+          // id (compareNewestFirst). The helper tests pin the order with
+          // fixed timestamps.
+          const old = await connector.createItem({ type, createdBy: currentUserId, data: { title: "old" } })
+          const root = await connector.createItem({
+            type,
+            createdBy: currentUserId,
+            data: { title: "root" },
+            relations: [{ predicate, target: `item:${old.id}` }],
+          })
+          const fresh = await connector.createItem({
+            type,
+            createdBy: currentUserId,
+            data: { title: "fresh" },
+            relations: [{ predicate, target: `item:${root.id}` }],
+          })
+          const stamped = await Promise.all([old.id, fresh.id].map((id) => connector.getItem(id)))
+          const expected = sortNewestFirst(stamped.map((item) => item!)).map((item) => item.id)
+
+          const all = await connector.getRelatedItems(root.id, predicate, { direction: "both" })
+          expect(all.map((i) => i.id)).toEqual(expected)
+          const first = await connector.getRelatedItems(root.id, predicate, { direction: "both", limit: 1 })
+          expect(first.map((i) => i.id)).toEqual(expected.slice(0, 1))
+          const second = await connector.getRelatedItems(root.id, predicate, { direction: "both", limit: 1, offset: 1 })
+          expect(second.map((i) => i.id)).toEqual(expected.slice(1, 2))
+        })
+      })
+
+      // Optional for harnesses: one written before seedStampedItems existed keeps
+      // running; the case then shows as skipped, with the reason in its name.
+      const profileCase = "related items follow the shared order profile: equal instants by id, zone spellings, second 60 last (reaktivitaet §8)"
+      const profileSkip = harness.seedStampedItems
+        ? null
+        : harness.cannotSeedStampedItems ?? "harness has no seedStampedItems"
+      ;(profileSkip === null ? it : it.skip)(profileSkip === null ? profileCase : `${profileCase} — skipped: ${profileSkip}`, async () => {
+        await withConnector(async (context) => {
+          const { connector, currentUserId } = context
+          if (!hasRelations(connector)) return
+          const p = unique("ct-profile")
+          const id = (name: string) => `${p}-${name}`
+          const stamped = (name: string, createdAt: string, relations?: Item["relations"]): Item =>
+            ({ id: id(name), type: "post", createdAt, createdBy: currentUserId, data: { title: name }, ...(relations ? { relations } : {}) }) as Item
+          const toRoot = [{ predicate: p, target: `item:${id("root")}` }]
+          await harness.seedStampedItems!(context, [
+            // root points at "a" (forward); everything else points at root (reverse).
+            stamped("root", "2026-01-01T00:00:00Z", [{ predicate: p, target: `item:${id("a")}` }]),
+            stamped("z", "2026-01-02T02:00:00+02:00", toRoot), // same instant as "a", other spelling
+            stamped("a", "2026-01-02T00:00:00.000Z"),
+            stamped("nano", "2026-01-02T00:00:00.000000001Z", toRoot),
+            stamped("leap", "2016-12-31T23:59:60Z", toRoot), // not an instant in this profile: last
+            stamped("old", "2026-01-01T00:00:00Z", toRoot),
+            // Valid and older than the 2016 leap second: only "unreadable counts as
+            // oldest" puts "leap" behind it — a reading that accepts second 60 would not.
+            stamped("older", "2015-06-30T12:00:00Z", toRoot),
+          ])
+          const ids = (items: Item[]) => items.map((item) => item.id)
+          const all = await connector.getRelatedItems(id("root"), p, { direction: "both" })
+          expect(ids(all)).toEqual(["nano", "a", "z", "old", "older", "leap"].map(id))
+          const window = await connector.getRelatedItems(id("root"), p, { direction: "both", limit: 2, offset: 1 })
+          expect(ids(window)).toEqual(["a", "z"].map(id))
+        })
+      })
+
       it("filters by bbox — positional items inside the box, everything else out", async () => {
         await withConnector(async ({ connector, currentUserId }) => {
           if (!isWritable(connector)) return

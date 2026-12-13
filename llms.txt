@@ -117,7 +117,7 @@ Every surface asks hooks, never the connector. Reading hooks answer empty withou
 - `useCommentCount(itemId)` → `number`: Is there a conversation on this card? Without capability: value — `0`.
 - `useComments(itemId)` → `{data, isLoading, canComment, createComment, …}`: What was said, by whom, and may I reply? Without capability: empty — writing no-op.
 - `useReplies(itemId, commentId)` → `{data, isLoading}`: Which replies does this comment have? Without capability: empty.
-- `useReactions(itemId)` → `{data, isLoading, react, canReact}`: How was reacted, and can I set my reaction? Without capability: empty — `react` no-op.
+- `useReactions(itemId)` → `{data, isLoading, react, canReact, error}`: How was reacted, and can I set my reaction? Without capability: empty — `react` no-op.
 - `useReactionUsers(itemId, emojiFilter?)` → `{data, isLoading}`: Who reacted with which emoji? Without capability: empty.
 - `useRelationRecords(filter?)` → `{data, supported}`: Which signed relation records match? Without capability: empty — `supported: false`.
 - `useVerifiedRelationRecords(records)` → `RelationRecord[]`: Which of those are cryptographically covered? Without capability: empty — also while checking.

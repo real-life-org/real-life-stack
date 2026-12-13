@@ -40,7 +40,7 @@ interface Item {
 
 Regeln:
 
-1. `createdAt` ist ein ISO-8601-String, kein `Date`-Objekt.
+1. `createdAt` ist ein String, kein `Date`-Objekt: ein Zeitpunkt nach RFC 3339 (`date-time`) mit Zeitzone (`Z` oder Offset) und ohne Sekunde 60. Reine Datumswerte und Zeiten ohne Zone sind kein Zeitpunkt; ein solcher Wert gilt beim Ordnen als ältester ([reaktivitaet.md → Pagination](reaktivitaet.md#8-pagination-limit)).
 2. Fachliche Felder liegen in `data`, nicht top-level. Ausnahmen: `@context`, `tags`, `relations` — orthogonale Achsen, nicht Inhalt.
 3. `tags` ist eine top-level Liste von String- oder URN-Identifiern. Siehe [07-tags.md](07-tags.md).
 4. `type` ist offen. RLS kennt Beispiele wie `task`, `event`, `post`, `place`, `person`, `comment` oder `reaction`, aber Connectoren dürfen weitere Typen liefern.

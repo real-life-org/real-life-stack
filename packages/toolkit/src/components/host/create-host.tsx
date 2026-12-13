@@ -4,7 +4,7 @@ import {
   createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore,
   type MutableRefObject, type ReactNode,
 } from "react"
-import { hasGroups, hasItemGroups, type DataInterface, type Item } from "@real-life/data-interface"
+import { hasGroups, hasItemGroups, isWritable, type DataInterface, type Item } from "@real-life/data-interface"
 
 import { useItemFocus } from "../../hooks/use-item-focus"
 import { useOptionalConnector } from "../../hooks/connector-context"
@@ -139,8 +139,21 @@ export function CreateHostProvider({ children }: { children: ReactNode }) {
   const moduleRef = useRef(focus.module)
   moduleRef.current = focus.module
 
+  // Erstellen nur mit ItemWriter (Spec 03, Regel 5) — hier, an der einen
+  // Stelle, durch die jeder Einstieg laeuft: Plusknopf, Modul-Einstiege und
+  // ein `?compose=` in der URL. Ohne die Faehigkeit oeffnet sich nichts.
+  // Ohne Connector (der Host allein am Fokus-Vertrag, etwa im Test) gibt es
+  // keine Faehigkeit zu pruefen, und der Host nimmt das Erstellen in den
+  // Fokus. Ein Weg am Schreibrecht vorbei ist das nicht: Der Rahmen verlangt
+  // einen Connector, und ein montierter Composer braucht den Provider schon
+  // beim Rendern.
+  const connector = useOptionalConnector()
+  const canCreate = connector === null || isWritable(connector)
+  const canCreateRef = useRef(canCreate)
+  canCreateRef.current = canCreate
+
   const module = focus.module
-  const composeType = focus.composeType
+  const composeType = canCreate ? focus.composeType : null
   const isComposing = composeType !== null && !!module
 
   // The module that STARTED the current create. The create stays bound to it
@@ -179,7 +192,7 @@ export function CreateHostProvider({ children }: { children: ReactNode }) {
   const startCreate = useCallback(
     (type?: string, initialData?: Partial<WidgetData>, options?: CreateOptions) => {
       const modul = moduleRef.current
-      if (!modul) return
+      if (!modul || !canCreateRef.current) return
       const cfg = store.getConfigFor(modul)
       const resolvedType = type ?? cfg?.contentTypes[0]?.id ?? ""
       composeOriginRef.current = modul
@@ -192,7 +205,6 @@ export function CreateHostProvider({ children }: { children: ReactNode }) {
     [startCompose, store],
   )
 
-  const connector = useOptionalConnector()
   const onDone = useCallback(
     (item: Item, info?: { group: string | null }) => (createdItemIsVisible(connector, item, info?.group) ? focusCreated(item.id) : stopCompose()),
     [connector, focusCreated, stopCompose],

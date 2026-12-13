@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, startTransition } from "react"
 import type { Item } from "@real-life/data-interface"
-import { isWritable, hasRelations, hasUserLookup, isAuthenticatable, deriveContext } from "@real-life/data-interface"
+import { isWritable, hasRelations, hasUserLookup, isAuthenticatable, deriveContext, hasItemType } from "@real-life/data-interface"
 import { useConnector } from "./connector-context"
 import { standingMark, standingStateCounts, useCanVerifyItems, useItemStandings } from "./use-item-standing"
 
@@ -21,12 +21,63 @@ export interface AggregatedReaction {
   userIds?: string[]
 }
 
+/**
+ * What a reaction is: an item of type `reaction`. `reactsTo` alone does not
+ * make one — the pills, the reaction users and taking a reaction back all use
+ * this one rule.
+ */
+const isReaction = (item: Item) => hasItemType(item, "reaction")
+
+/**
+ * The full class IRI of a reaction (base/v1). It is NOT resolved to
+ * `reaction` anywhere in the stack yet, so an item stored with it — alone or
+ * in a class list — has no standing and is neither counted nor listed. It is
+ * used for one thing only: taking back or switching one's reaction also
+ * deletes such an old own item, as the hook did before it learned which items
+ * are reactions. Matched as an exact class (`hasItemType`), never by
+ * similarity; the stored type is left as it is. Not a second spelling of
+ * `isReaction`, and not for counting.
+ */
+const REACTION_CLASS_IRI = "https://real-life-stack.org/vocab/base/v1#Reaction"
+
+/**
+ * Own items cleaned up when reacting: items whose type contains `reaction`
+ * or the reaction class IRI (scalar or class list).
+ */
+const isOwnReactionToClean = (item: Item) => isReaction(item) || hasItemType(item, REACTION_CLASS_IRI)
+
+/**
+ * What went wrong in the last attempt to react (`useReactions().error`).
+ * The pills already show what is really stored; this says what did not happen.
+ */
+export interface ReactionFailure {
+  /** The emoji the attempt was for. */
+  emoji: string
+  /** Reading the current reactions (or the user) failed; nothing was changed. */
+  readFailed: boolean
+  /** Own reaction items that could not be deleted (ids). The others were deleted. */
+  failedDeletes: string[]
+  /** Writing the new reaction failed (or was skipped because a delete failed). */
+  writeFailed: boolean
+  /** The underlying errors, in the order they happened. */
+  causes: unknown[]
+}
+
 /** Return value of useReactions hook. */
 export interface UseReactionsResult {
   /** Aggregated reactions sorted by count (highest first). */
   data: AggregatedReaction[]
-  /** Set or toggle the current user's reaction. Same emoji = remove, different emoji = switch. */
+  /**
+   * Set or toggle the current user's reaction. Same emoji = remove, different
+   * emoji = switch. Always resolves; a failure shows up in `error`, and the
+   * pills show what is really left.
+   */
   react: (emoji: string) => Promise<void>
+  /**
+   * The failure of the latest attempt on this item, or null. Bound to the
+   * item and connector it happened on; the next successful attempt clears it.
+   */
+  error: ReactionFailure | null
   /** Whether the hook is loading initial data. */
   isLoading: boolean
   /** Whether the current user can react (authenticated + connector supports writing). */
@@ -40,7 +91,7 @@ export interface UseReactionsResult {
  * Reads from item.data.reactions (summary) and item.data.myReaction (current user).
  * Uses optimistic updates with latest-wins for rapid clicks.
  *
- * @answers `{data, isLoading, react, canReact}`
+ * @answers `{data, isLoading, react, canReact, error}`
  * @without empty — `react` no-op
  * @group relations
  * @see story rls-foundations-hooks--relations
@@ -62,7 +113,7 @@ export function useReactions(itemId: string): UseReactionsResult {
   // unsigned) — invalid ones and those still being verified do not.
   const standings = useItemStandings(relatedReactions)
   const reactionItems = useMemo(
-    () => relatedReactions.filter((reaction) => standingStateCounts(standings.get(reaction.id))),
+    () => relatedReactions.filter((reaction) => isReaction(reaction) && standingStateCounts(standings.get(reaction.id))),
     [relatedReactions, standings],
   )
   useEffect(() => {
@@ -114,15 +165,18 @@ export function useReactions(itemId: string): UseReactionsResult {
       if (userId) ids.push(userId)
       byEmoji.set(emoji, ids)
     }
+    // The optimistic own reaction counts too, so the tooltip does not lag
+    // behind the pill it belongs to. It goes first: related items come newest
+    // first, so the confirmed reaction usually leads its ties too. It can
+    // still move once — another reaction with the same timestamp and a
+    // smaller id, or another author's clock running ahead.
+    if (pending?.emoji) add(pending.emoji, currentUserId)
     for (const reaction of reactionItems) {
       if (pending && currentUserId && reaction.createdBy === currentUserId) continue
       const emoji = reaction.data.emoji
       if (typeof emoji !== "string" || !emoji) continue
       add(emoji, reaction.createdBy)
     }
-    // The optimistic own reaction counts too, so the tooltip does not lag
-    // behind the pill it belongs to.
-    if (pending?.emoji) add(pending.emoji, currentUserId)
     return [...byEmoji.entries()]
       .map(([emoji, userIds]) => ({
         emoji,
@@ -139,6 +193,11 @@ export function useReactions(itemId: string): UseReactionsResult {
   // pair instead of interleaving with it.
   const chainRef = useRef<Promise<void>>(Promise.resolve())
 
+  // The failure of the latest attempt, bound to the connector and item it
+  // happened on: after a switch it is not shown anywhere.
+  const [failure, setFailure] = useState<{ connector: unknown; itemId: string; value: ReactionFailure } | null>(null)
+  const error = failure !== null && failure.connector === connector && failure.itemId === itemId ? failure.value : null
+
   const performReact = useCallback(async (emoji: string) => {
     if (!isWritable(connector) || !hasRelations(connector)) return
 
@@ -147,6 +206,8 @@ export function useReactions(itemId: string): UseReactionsResult {
     const isSameEmoji = myReaction === emoji
     setPending({ emoji: isSameEmoji ? null : emoji })
 
+    // Which step a thrown error belongs to: reading, or writing the new reaction.
+    let stage: "read" | "write" = "read"
     try {
       const existingReactions = await writableConnector.getRelatedItems(itemId, "reactsTo", { direction: "to" })
       if (latestRef.current !== requestId) return
@@ -159,15 +220,30 @@ export function useReactions(itemId: string): UseReactionsResult {
           return
         }
       }
-      const existingMine = userId ? existingReactions.find((r) => r.createdBy === userId) : undefined
+      // One reaction per user: all own items go, not just one — a leftover
+      // would bring the reaction back after the overlay drops.
+      const existingMine = userId ? existingReactions.filter((r) => isOwnReactionToClean(r) && r.createdBy === userId) : []
       if (latestRef.current !== requestId) return
 
-      if (existingMine) {
-        await writableConnector.deleteItem(existingMine.id)
-        if (latestRef.current !== requestId) return
+      // Try every delete; one that fails must not hide the others, and no new
+      // reaction is written on top of a leftover.
+      const failedDeletes: string[] = []
+      const causes: unknown[] = []
+      for (const mine of existingMine) {
+        await writableConnector.deleteItem(mine.id).catch((cause: unknown) => { failedDeletes.push(mine.id); causes.push(cause) })
+        if (latestRef.current !== requestId) break
       }
+      if (failedDeletes.length > 0) {
+        if (latestRef.current === requestId) {
+          setPending(null)
+          setFailure({ connector, itemId, value: { emoji, readFailed: false, failedDeletes, writeFailed: !isSameEmoji, causes } })
+        }
+        return
+      }
+      if (latestRef.current !== requestId) return
 
       if (!isSameEmoji) {
+        stage = "write"
         const data = { emoji }
         const written = await writableConnector.createItem({
           type: "reaction",
@@ -180,8 +256,13 @@ export function useReactions(itemId: string): UseReactionsResult {
           setPending((current) => (current && current.emoji === emoji ? { ...current, writtenId: written.id } : current))
         }
       }
-    } catch {
-      if (latestRef.current === requestId) setPending(null)
+      if (latestRef.current === requestId) setFailure(null)
+    } catch (cause) {
+      // The overlay drops, so the pills show the stored state; `error` says what failed.
+      if (latestRef.current === requestId) {
+        setPending(null)
+        setFailure({ connector, itemId, value: { emoji, readFailed: stage === "read", failedDeletes: [], writeFailed: stage === "write", causes: [cause] } })
+      }
     }
   }, [connector, itemId, myReaction, currentUserId])
 
@@ -196,6 +277,7 @@ export function useReactions(itemId: string): UseReactionsResult {
     react,
     isLoading: relatedObservable === null,
     canReact,
+    error,
   }
 }
 
@@ -212,7 +294,7 @@ export interface ReactionUser {
 
 /** Return value of useReactionUsers hook. */
 export interface UseReactionUsersResult {
-  /** Users who reacted, sorted reverse chronologically. */
+  /** Users who reacted, in the connector's order: newest first (reaktivitaet.md §8). */
   data: ReactionUser[]
   /** Whether the data is still loading. */
   isLoading: boolean
@@ -251,18 +333,17 @@ export function useReactionUsers(itemId: string, emojiFilter?: string): UseReact
         const reactionItems = await relConnector.getRelatedItems(itemId, "reactsTo", { direction: "to" })
         if (cancelled) return
 
+        // Same rule as the pills: only reactions, whatever else points with reactsTo.
+        // Kept in the connector's order (newest first, reaktivitaet.md §8), so
+        // the pill and the list name the same person first.
+        const reactions = reactionItems.filter(isReaction)
         const filtered = emojiFilter
-          ? reactionItems.filter((r: Item) => (r.data as { emoji?: string }).emoji === emojiFilter)
-          : reactionItems
-
-        // Sort reverse chronologically
-        const sorted = [...filtered].sort(
-          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-        )
+          ? reactions.filter((r: Item) => (r.data as { emoji?: string }).emoji === emojiFilter)
+          : reactions
 
         // Resolve user info
         const resolvedUsers: Array<{ user: ReactionUser; item: Item }> = await Promise.all(
-          sorted.map(async (r) => {
+          filtered.map(async (r) => {
             let displayName = r.createdBy
             let avatarUrl: string | undefined
 

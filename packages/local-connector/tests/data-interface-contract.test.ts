@@ -46,6 +46,16 @@ describeDataInterfaceContract("LocalConnector", {
   async seedForeignItem({ connector }, item) {
     await connector.createItem(item as never)
   },
+  // Stored data with its own createdAt, past the ingress — as it comes back
+  // from IndexedDB or a seed.
+  async seedStampedItems({ connector }, items) {
+    const store = connector as unknown as { items: unknown[]; groupItems: Record<string, string[]>; currentGroup: { id: string } | null }
+    for (const item of items) {
+      store.items.push(item)
+      const group = store.currentGroup?.id
+      if (group) (store.groupItems[group] ??= []).push(item.id)
+    }
+  },
   // Zweiter Space aus dem Seed — echtes Ziel, damit der Move-Guard
   // tatsaechlich geprueft wird und nicht still uebersprungen.
   async movableTarget() {

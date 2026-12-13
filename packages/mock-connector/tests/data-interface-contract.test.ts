@@ -25,6 +25,11 @@ describeDataInterfaceContract("MockConnector", {
   async seedForeignItem({ connector }, item) {
     await connector.createItem(item as never)
   },
+  // Fixture items with their own createdAt, stored as a seed would be.
+  async seedStampedItems({ connector }, items) {
+    const store = connector as unknown as { storeItem(scope: string | null, item: unknown): void; currentGroup: { id: string } | null }
+    for (const item of items) store.storeItem(store.currentGroup?.id ?? null, item)
+  },
   // Zweiter Space aus dem Seed — echtes Ziel, damit der Move-Guard
   // tatsaechlich geprueft wird und nicht still uebersprungen.
   async movableTarget() {

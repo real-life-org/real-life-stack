@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest"
-import { createObservable, shallowEqual, matchesFilter, findRelatedItems, BaseConnector } from "../src/base-connector.js"
+import { createObservable, shallowEqual, matchesFilter, findRelatedItems, compareNewestFirst, sortNewestFirst, instantOf, compareInstants, BaseConnector } from "../src/base-connector.js"
 import type { Item, ItemFilter } from "../src/index.js"
 import { moduleHintsFor } from "../src/index.js"
 
@@ -391,6 +391,160 @@ describe("findRelatedItems", () => {
     expect(result).toHaveLength(2)
     expect(result.map((i) => i.id)).toContain("post-1")
     expect(result.map((i) => i.id)).toContain("comment-3")
+  })
+
+  // reaktivitaet.md §8 "Filter → Sort → Slice": sort by createdAt descending,
+  // THEN apply limit/offset — for every direction, not per direction.
+  describe("order and pagination (newest first, then limit/offset)", () => {
+    const at = (day: number) => `2026-01-${String(day).padStart(2, "0")}T00:00:00.000Z`
+    const ids = (items: Item[]) => items.map((i) => i.id)
+
+    it("both: a newer incoming item comes before an older outgoing target, so limit 1 keeps the newest", () => {
+      const old = createItem({ id: "old", createdAt: at(1) })
+      const root = createItem({ id: "root", createdAt: at(2), relations: [{ predicate: "relatedTo", target: "item:old" }] })
+      const fresh = createItem({ id: "fresh", createdAt: at(3), relations: [{ predicate: "relatedTo", target: "item:root" }] })
+      const items = [old, root, fresh]
+
+      expect(ids(findRelatedItems("root", items, "relatedTo", { direction: "both" }))).toEqual(["fresh", "old"])
+      expect(ids(findRelatedItems("root", items, "relatedTo", { direction: "both", limit: 1 }))).toEqual(["fresh"])
+      expect(ids(findRelatedItems("root", items, "relatedTo", { direction: "both", limit: 1, offset: 1 }))).toEqual(["old"])
+    })
+
+    it("from and to: newest first regardless of storage or relation order", () => {
+      const a = createItem({ id: "a", createdAt: at(1) })
+      const b = createItem({ id: "b", createdAt: at(3) })
+      const c = createItem({ id: "c", createdAt: at(2) })
+      const hub = createItem({
+        id: "hub",
+        createdAt: at(1),
+        relations: [
+          { predicate: "relatedTo", target: "item:a" },
+          { predicate: "relatedTo", target: "item:b" },
+          { predicate: "relatedTo", target: "item:c" },
+        ],
+      })
+      const r1 = createItem({ id: "r1", createdAt: at(1), relations: [{ predicate: "commentOn", target: "item:hub" }] })
+      const r2 = createItem({ id: "r2", createdAt: at(3), relations: [{ predicate: "commentOn", target: "item:hub" }] })
+      const r3 = createItem({ id: "r3", createdAt: at(2), relations: [{ predicate: "commentOn", target: "item:hub" }] })
+      const items = [a, b, c, hub, r1, r2, r3]
+
+      expect(ids(findRelatedItems("hub", items, "relatedTo"))).toEqual(["b", "c", "a"])
+      expect(ids(findRelatedItems("hub", items, "relatedTo", { limit: 2 }))).toEqual(["b", "c"])
+      expect(ids(findRelatedItems("hub", items, "commentOn", { direction: "to" }))).toEqual(["r2", "r3", "r1"])
+      expect(ids(findRelatedItems("hub", items, "commentOn", { direction: "to", offset: 1 }))).toEqual(["r3", "r1"])
+    })
+
+    it("both: an item connected in both directions appears once, at its own position", () => {
+      const mutual = createItem({ id: "mutual", createdAt: at(1), relations: [{ predicate: "relatedTo", target: "item:root" }] })
+      const newer = createItem({ id: "newer", createdAt: at(3), relations: [{ predicate: "relatedTo", target: "item:root" }] })
+      const root = createItem({ id: "root", createdAt: at(2), relations: [{ predicate: "relatedTo", target: "item:mutual" }] })
+      const items = [mutual, root, newer]
+
+      expect(ids(findRelatedItems("root", items, "relatedTo", { direction: "both" }))).toEqual(["newer", "mutual"])
+      expect(ids(findRelatedItems("root", items, "relatedTo", { direction: "both", offset: 1 }))).toEqual(["mutual"])
+    })
+
+    it("equal createdAt: ties break by id, independent of storage order", () => {
+      const relations = [{ predicate: "commentOn", target: "item:p" }]
+      const p = createItem({ id: "p", createdAt: at(1) })
+      const x = createItem({ id: "x", createdAt: at(2), relations })
+      const y = createItem({ id: "y", createdAt: at(2), relations })
+      const z = createItem({ id: "z", createdAt: at(2), relations })
+
+      const forward = findRelatedItems("p", [p, x, y, z], "commentOn", { direction: "to" })
+      const backward = findRelatedItems("p", [z, y, p, x], "commentOn", { direction: "to" })
+      expect(ids(forward)).toEqual(["x", "y", "z"])
+      expect(ids(backward)).toEqual(["x", "y", "z"])
+      expect(ids(findRelatedItems("p", [z, y, p, x], "commentOn", { direction: "to", limit: 1, offset: 1 }))).toEqual(["y"])
+    })
+
+    it("compares instants, not spellings: a timestamp without milliseconds is not older than the same instant with them", () => {
+      const relations = [{ predicate: "commentOn", target: "item:p" }]
+      const p = createItem({ id: "p", createdAt: at(1) })
+      const later = createItem({ id: "later", createdAt: "2026-01-02T00:00:00.500Z", relations })
+      const plain = createItem({ id: "plain", createdAt: "2026-01-02T00:00:00Z", relations })
+
+      expect(ids(findRelatedItems("p", [p, plain, later], "commentOn", { direction: "to" }))).toEqual(["later", "plain"])
+    })
+
+    it("keeps the whole fraction of a second, also across a zone offset (Astra, #666)", () => {
+      const relations = [{ predicate: "commentOn", target: "item:p" }]
+      const p = createItem({ id: "p", createdAt: at(1) })
+      // z is 1 ns newer than a; its id sorts last, so only the time can put it first.
+      const a = createItem({ id: "a", createdAt: "2026-01-02T00:00:00.000000001Z", relations })
+      const z = createItem({ id: "z", createdAt: "2026-01-02T02:00:00.000000002+02:00", relations })
+
+      expect(ids(findRelatedItems("p", [p, a, z], "commentOn", { direction: "to", limit: 1 }))).toEqual(["z"])
+      expect(ids(findRelatedItems("p", [p, z, a], "commentOn", { direction: "to" }))).toEqual(["z", "a"])
+    })
+  })
+})
+
+describe("instantOf / compareInstants", () => {
+  it("reads an RFC 3339 date-time without loss: zone offsets, the whole fraction, trailing zeros", () => {
+    expect(compareInstants(instantOf("2026-01-02T00:00:00.000000001Z")!, instantOf("2026-01-02T00:00:00.000000002Z")!)).toBeLessThan(0)
+    expect(compareInstants(instantOf("2026-01-02T02:00:00+02:00")!, instantOf("2026-01-02T00:00:00.000Z")!)).toBe(0)
+    expect(compareInstants(instantOf("2026-01-02T00:00:00.5Z")!, instantOf("2026-01-02T00:00:00.500000z")!)).toBe(0)
+  })
+
+  it("has no leap seconds: second 60 is unreadable, with or without a fraction, at midnight and at noon", () => {
+    for (const value of ["2016-12-31T23:59:60Z", "2016-12-31T23:59:60.5Z", "2026-01-02T12:34:60Z", "2026-01-02T12:34:60.25+02:00"]) {
+      expect(instantOf(value)).toBeNull()
+    }
+    expect(instantOf("2016-12-31T23:59:59.999Z")).not.toBeNull()
+  })
+
+  it("reads and compares a very long fraction in linear time", () => {
+    const long = (last: string) => `2026-01-02T00:00:00.${"0".repeat(200_000)}${last}${"0".repeat(200_000)}Z`
+    const started = performance.now()
+    const one = instantOf(long("1"))!
+    const two = instantOf(long("2"))!
+    expect(compareInstants(one, two)).toBeLessThan(0)
+    expect(compareInstants(two, one)).toBeGreaterThan(0)
+    expect(compareInstants(one, instantOf(long("1"))!)).toBe(0)
+    expect(one.fraction).toHaveLength(200_001)
+    // Quadratic trimming or padding takes many seconds here; linear work takes milliseconds.
+    expect(performance.now() - started).toBeLessThan(1_000)
+  }, 60_000)
+
+  it("compares a short and a very long fraction without padding the short one", () => {
+    // Normalised fractions compare as plain strings: "1" vs "1000…0001" is
+    // decided at the second digit. Padding the short one to the long one's
+    // length would cost a million characters per comparison.
+    const short = instantOf("2026-01-02T00:00:00.1Z")!
+    const long = instantOf(`2026-01-02T00:00:00.1${"0".repeat(1_000_000)}1Z`)!
+    const started = performance.now()
+    for (let round = 0; round < 5_000; round++) {
+      expect(compareInstants(short, long)).toBeLessThan(0)
+    }
+    expect(performance.now() - started).toBeLessThan(1_000)
+  }, 120_000)
+
+  it("is null for anything that is not an RFC 3339 date-time", () => {
+    for (const value of ["", "2026-01-02", "2026-02-30T00:00:00Z", "2026-01-02T24:00:00Z", "2026-01-02T00:00:00", "nonsense", 42]) {
+      expect(instantOf(value)).toBeNull()
+    }
+  })
+})
+
+describe("compareNewestFirst", () => {
+  it("orders by createdAt descending, then id ascending, and does not mutate its input", () => {
+    const items = [
+      createItem({ id: "b", createdAt: "2026-01-01T00:00:00.000Z" }),
+      createItem({ id: "c", createdAt: "2026-01-02T00:00:00.000Z" }),
+      createItem({ id: "a", createdAt: "2026-01-01T00:00:00.000Z" }),
+    ]
+    const snapshot = items.map((i) => i.id)
+    expect(sortNewestFirst(items).map((i) => i.id)).toEqual(["c", "a", "b"])
+    expect(items.map((i) => i.id)).toEqual(snapshot)
+    expect(compareNewestFirst(items[0]!, items[2]!)).toBeGreaterThan(0)
+  })
+
+  it("breaks ties by code point, not UTF-16 code unit (U+FFFF before an astral character)", () => {
+    const when = "2026-01-01T00:00:00.000Z"
+    const bmp = createItem({ id: "\uFFFF", createdAt: when })
+    const astral = createItem({ id: "\u{1F600}", createdAt: when })
+    expect(sortNewestFirst([astral, bmp]).map((i) => i.id)).toEqual(["\uFFFF", "\u{1F600}"])
   })
 })
 

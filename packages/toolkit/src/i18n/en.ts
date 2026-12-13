@@ -683,6 +683,7 @@ export const en = {
   "kanban.createTask": "Create task",
   "kanban.merged": "Merged",
   "kanban.byGroup": "By group",
+  "kanban.grouping": "Grouping",
   "kanban.quickFilter": "Quick filter",
   "kanban.myTasksOnly": "Only my tasks",
   "kanban.planned.editColumns": "Edit columns",
