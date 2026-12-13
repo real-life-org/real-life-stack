@@ -413,7 +413,7 @@ Bei CRDT-Sync kommt ein neuer Post rein → `notifyAllObservers()` feuert → di
 ```typescript
 // So implementiert jeder Connector limit/offset:
 const filtered = allItems.filter(item => matchesFilter(item, filter))
-const sorted = filtered.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+const sorted = sortNewestFirst(filtered)   // aus @real-life/data-interface
 return sorted.slice(filter.offset ?? 0, (filter.offset ?? 0) + (filter.limit ?? Infinity))
 ```
 

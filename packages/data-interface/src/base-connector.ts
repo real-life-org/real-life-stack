@@ -178,7 +178,20 @@ export function matchesFilter(item: Item, filter: ItemFilter): boolean {
 export function compareNewestFirst(a: Item, b: Item): number {
   const byTime = instantOf(b.createdAt) - instantOf(a.createdAt)
   if (byTime !== 0 && !Number.isNaN(byTime)) return byTime
-  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+  return compareCodePoints(a.id, b.id)
+}
+
+/** Code-point order (`<` on strings compares UTF-16 code units instead). */
+function compareCodePoints(a: string, b: string): number {
+  const left = a[Symbol.iterator]()
+  const right = b[Symbol.iterator]()
+  for (;;) {
+    const l = left.next()
+    const r = right.next()
+    if (l.done || r.done) return l.done && r.done ? 0 : l.done ? -1 : 1
+    const diff = l.value.codePointAt(0)! - r.value.codePointAt(0)!
+    if (diff !== 0) return diff
+  }
 }
 
 function instantOf(createdAt: string): number {

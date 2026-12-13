@@ -481,6 +481,13 @@ describe("compareNewestFirst", () => {
     expect(items.map((i) => i.id)).toEqual(snapshot)
     expect(compareNewestFirst(items[0]!, items[2]!)).toBeGreaterThan(0)
   })
+
+  it("breaks ties by code point, not UTF-16 code unit (U+FFFF before an astral character)", () => {
+    const when = "2026-01-01T00:00:00.000Z"
+    const bmp = createItem({ id: "\uFFFF", createdAt: when })
+    const astral = createItem({ id: "\u{1F600}", createdAt: when })
+    expect(sortNewestFirst([astral, bmp]).map((i) => i.id)).toEqual(["\uFFFF", "\u{1F600}"])
+  })
 })
 
 describe("shallowEqual", () => {
