@@ -124,6 +124,11 @@ beforeAll(async () => {
       harness.slots[index] = { deps, value }
       return value
     },
+    useRef: <T>(initial: T) => {
+      const index = harness.hookIndex++
+      const slot = harness.slots[index] ?? (harness.slots[index] = { value: { current: initial } })
+      return slot.value as { current: T }
+    },
     useCallback: <T>(callback: T, deps: readonly unknown[]) => {
       const index = harness.hookIndex++
       const previous = harness.slots[index]

@@ -10,6 +10,7 @@ import { ConnectorProvider } from "../src/hooks/connector-context"
 import { useCurrentUser, useOptionalCurrentUser } from "../src/hooks/use-auth"
 import { useComments, useReplies } from "../src/hooks/use-comments"
 import { useItem } from "../src/hooks/use-items"
+import { useRelationRecords } from "../src/hooks/use-relation-records"
 import { useReactions, useReactionUsers } from "../src/hooks/use-reactions"
 import { useVotes, useVoteUsers } from "../src/hooks/use-votes"
 
@@ -561,5 +562,82 @@ describe("Optimistische Reaktion: verzoegertes Fehlschlagen nach einem Wechsel",
     await zeige(data, <Leiste id="a" />)
     await ruhe()
     expect(log.every((e) => e.n === 0)).toBe(true)
+  })
+})
+
+/**
+ * Der Helfer merkt sich nichts ueber die Lebenszeit eines Abos hinaus: Ein
+ * erneutes Mounten liest die Quelle, wie sie JETZT ist — schon im ersten
+ * Commit (Astra, Runde 3).
+ */
+describe("useObservableSnapshot: erneutes Mounten liest den heutigen Stand", () => {
+  it("A mounten, aushaengen, Quelle auf B, erneut mounten: der erste Commit zeigt B", async () => {
+    const A = [item("a", "comment")]
+    const B = [item("b", "comment")]
+    const quelleObs = createObservable<Item[]>(A)
+    const data = { ...connector().data, observeRelatedItems: () => quelleObs }
+    const commits: string[] = []
+    function Probe() {
+      const r = useComments("x")
+      const ids = r.data.map((c) => c.item.id).join(",")
+      useLayoutEffect(() => { commits.push(ids) })
+      return null
+    }
+    await zeige(data, <Probe />)
+    expect(commits).toEqual(["a"])
+    await act(async () => root.render(createElement(ConnectorProvider, { connector: data as never }, null)))
+    quelleObs.set(B)
+    commits.length = 0
+    await zeige(data, <Probe />)
+    expect(commits[0]).toBe("b")
+    expect(commits.every((c) => c === "b")).toBe(true)
+  })
+
+  it("das Nutzer-Observable: Logout waehrend der Pause, der erste Commit nach dem erneuten Mounten zeigt niemanden", async () => {
+    const ICH: User = { id: "u1", displayName: "Ich" }
+    const state = createObservable<AuthState>({ status: "authenticated", user: ICH })
+    const user = createObservable<User | null>(ICH)
+    const data = {
+      ...ohneBeziehungen(),
+      getAuthState: () => state, getAuthMethods: () => [], authenticate: async () => ICH, logout: async () => {},
+      getCurrentUser: async () => user.current, observeCurrentUser: () => user,
+    }
+    const commits: string[] = []
+    function Probe() {
+      const r = useOptionalCurrentUser()
+      const wer = r.data?.id ?? "niemand"
+      useLayoutEffect(() => { commits.push(wer) })
+      return null
+    }
+    await zeige(data, <Probe />)
+    expect(commits).toEqual(["u1"])
+    await act(async () => root.render(createElement(ConnectorProvider, { connector: data as never }, null)))
+    user.set(null)
+    state.set({ status: "unauthenticated" })
+    commits.length = 0
+    await zeige(data, <Probe />)
+    expect(commits[0]).toBe("niemand")
+  })
+
+  it("zwei Hooks auf derselben Abfrage mit zwei Fassaden-Objekten zeigen in jedem Commit dasselbe", async () => {
+    const mock = new MockConnector(
+      { items: [item("s1", "statement")], users: [{ id: "u1", displayName: "Ich" }], groups: [{ id: "g", name: "Garten", data: {} }], groupMembers: { g: ["u1"] }, groupItems: { g: ["s1"] } } as never,
+      { allowFixtureAuthors: true },
+    )
+    mock.setCurrentGroup("g")
+    await mock.init()
+    const paare: Array<[string, string]> = []
+    function Zwei() {
+      const a = useRelationRecords({ predicate: "votesOn" })
+      const b = useRelationRecords({ predicate: "votesOn" })
+      const eintrag: [string, string] = [a.data.map((r) => r.id).join(","), b.data.map((r) => r.id).join(",")]
+      useLayoutEffect(() => { paare.push(eintrag) })
+      return null
+    }
+    await zeige(mock, <Zwei />)
+    await act(async () => { await mock.createRelationRecord(voteRecordInput("u1", "s1", "green")) })
+    await ruhe()
+    expect(paare.at(-1)![0]).not.toBe("")
+    expect(paare.every(([a, b]) => a === b)).toBe(true)
   })
 })

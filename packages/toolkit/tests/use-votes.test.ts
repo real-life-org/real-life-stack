@@ -48,7 +48,10 @@ async function renderHookVerified<T>(render: () => T): Promise<T> {
   let last = ""
   let stable = 0
   for (let round = 0; round < 200 && (round < 4 || stable < 10); round++) {
-    const snapshot = JSON.stringify((renderHook(render) as { data?: unknown }).data ?? null)
+    // `canVote` too: it waits for the statement's content hash, which settles
+    // after the verdicts — `data` alone can look stable before that.
+    const rendered = renderHook(render) as { data?: unknown; canVote?: unknown }
+    const snapshot = JSON.stringify([rendered.data ?? null, rendered.canVote ?? null])
     stable = snapshot === last ? stable + 1 : 0
     last = snapshot
     await new Promise((resolve) => setTimeout(resolve, 10))

@@ -1,6 +1,6 @@
 "use client"
 
-import { createContext, startTransition, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react"
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import {
   filterForHint,
   isAggregateVisibleItemType,
@@ -16,6 +16,7 @@ import {
 } from "@real-life/data-interface"
 
 import { useConnector } from "../../hooks/connector-context"
+import { useObservableSnapshot } from "../../hooks/use-observable-snapshot"
 import { useOptionalCurrentUser } from "../../hooks/use-auth"
 import { useOptionalItemFocus } from "../../hooks/use-item-focus"
 import { useResolvedUsers } from "../../hooks/use-resolved-users"
@@ -372,11 +373,7 @@ function HostSurface({ entry, groupId, active, groups: groupsProp, selectionFocu
 /** Der Auth-Zustand des Connectors, reaktiv; `null` ohne `Authenticatable`. */
 function useOptionalAuthState(connector: DataInterface): AuthState | null {
   const observable = useMemo(() => (isAuthenticatable(connector) ? connector.getAuthState() : null), [connector])
-  const [, rerender] = useReducer((n: number) => n + 1, 0)
-  useEffect(() => {
-    if (!observable) return
-    rerender()
-    return observable.subscribe(() => startTransition(rerender))
-  }, [observable])
-  return observable?.current ?? null
+  // Dieselbe Naht wie die Auth-Hooks (`useOptionalCurrentUser`): derselbe
+  // Stand von `getAuthState()`, gleich gelesen.
+  return useObservableSnapshot<AuthState | null>(observable, null).data
 }

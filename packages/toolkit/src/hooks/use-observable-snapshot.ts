@@ -1,4 +1,4 @@
-import { startTransition, useCallback, useMemo, useSyncExternalStore } from "react"
+import { startTransition, useCallback, useRef, useSyncExternalStore } from "react"
 import type { Observable } from "@real-life/data-interface"
 
 /** Ein Stand des Observables: Wert und Ladezustand, als EIN Objekt. */
@@ -8,84 +8,39 @@ interface Snapshot<T> {
 }
 
 /**
- * Der Stand je Observable. Er wird nur erneuert, wenn die Quelle sich meldet
- * (oder sich zwischen erstem Lesen und Abo nachweislich geaendert hat) —
- * nie beim blossen Lesen. Eine Quelle, deren Getter bei jedem Lesen ein
- * neues Array liefert (die Relations-Fassade), bleibt so zwischen zwei
- * Benachrichtigungen dieselbe Referenz: kein Folge-Effekt, kein Commit.
- */
-const stand = new WeakMap<Observable<unknown>, Snapshot<unknown>>()
-
-function lies<T>(observable: Observable<T>): Snapshot<T> {
-  return { value: observable.current, loaded: observable.loaded !== false }
-}
-
-function standVon<T>(observable: Observable<T>): Snapshot<T> {
-  let snapshot = stand.get(observable) as Snapshot<T> | undefined
-  if (!snapshot) {
-    snapshot = lies(observable)
-    stand.set(observable, snapshot)
-  }
-  return snapshot
-}
-
-/**
- * Hat sich die Quelle seit dem gemerkten Stand geaendert? Erst die
- * Referenz, dann flach je Element, zuletzt der Inhalt — eine Fassade
- * erzeugt bei jedem Lesen neue Objekte mit demselben Inhalt. Laeuft nur
- * beim Abonnieren, nie je Render.
- */
-function geaendert<T>(alt: Snapshot<T>, neu: Snapshot<T>): boolean {
-  if (alt.loaded !== neu.loaded) return true
-  const a = alt.value as unknown
-  const b = neu.value as unknown
-  if (Object.is(a, b)) return false
-  if (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => Object.is(x, b[i]))) return false
-  try {
-    return JSON.stringify(a) !== JSON.stringify(b)
-  } catch {
-    return true
-  }
-}
-
-/**
  * Wert und Ladezustand eines Observables in React — die eine Naht zwischen
- * Observable und Hooks (Spec 02, Observable, Regeln 3 und 4).
+ * Observable und Hooks (Spec 02, Observable, Regeln 3, 4 und 7).
  *
- * `useSyncExternalStore` liest einen Stand `{ value, loaded }`, der zwischen
- * zwei Benachrichtigungen der Quelle dieselbe Identitaet behaelt; ein reiner
- * `loaded`-Wechsel (`markLoaded` mit unveraendertem Wert) ist ein neuer
- * Stand. Wechselt die Quelle, liest schon der erste Commit die neue; ohne
- * Quelle (`null`) ist das Ergebnis `empty` und nicht ladend. Ein fehlendes
- * `loaded` gilt als geladen.
+ * `useSyncExternalStore` liest `current` und `loaded` der Quelle. Stabil ist
+ * der Stand, weil die Quelle es ist: `current` liefert zwischen zwei
+ * Aenderungen dieselbe Referenz (Regel 7). Das Paar `{ value, loaded }` wird
+ * nur dann neu gebildet, wenn sich einer der beiden gerade gelesenen Werte
+ * vom zuletzt gelesenen unterscheidet — ein reiner `loaded`-Wechsel ist
+ * damit ein neuer Stand. Gemerkt wird nichts ueber die Lebenszeit der
+ * Komponente hinaus; ein erneutes Mounten liest die Quelle, wie sie jetzt
+ * ist. Ohne Quelle (`null`) ist das Ergebnis `empty` und nicht ladend; ein
+ * fehlendes `loaded` gilt als geladen.
+ *
+ * Bricht eine Quelle Regel 7 (neue Referenz bei jedem Lesen), gleicht der
+ * Helfer das nicht aus: React meldet dann einen ungecachten Snapshot und
+ * bricht mit „Maximum update depth exceeded" ab.
  */
 export function useObservableSnapshot<T>(observable: Observable<T> | null, empty: T): { data: T; isLoading: boolean } {
-  const leer = useMemo<Snapshot<T>>(() => ({ value: empty, loaded: true }), [empty])
+  const zuletzt = useRef<Snapshot<T> | null>(null)
 
   const subscribe = useCallback(
-    (onChange: () => void) => {
-      if (!observable) return () => {}
-      // Mehrere Hooks auf derselben Quelle hoeren dieselbe Meldung: Der Stand
-      // wird nur einmal erneuert, alle lesen dann denselben.
-      const melden = (value: T) => {
-        const bisher = standVon(observable)
-        const loaded = observable.loaded !== false
-        if (!Object.is(bisher.value, value) || bisher.loaded !== loaded) stand.set(observable, { value, loaded })
-        startTransition(onChange)
-      }
-      const unsubscribe = observable.subscribe(melden)
-      // Zwischen erstem Lesen und Abo kann sich die Quelle geaendert haben.
-      const gemerkt = standVon(observable)
-      const jetzt = lies(observable)
-      if (geaendert(gemerkt, jetzt)) {
-        stand.set(observable, jetzt)
-        onChange()
-      }
-      return unsubscribe
-    },
+    (onChange: () => void) => (observable ? observable.subscribe(() => startTransition(onChange)) : () => {}),
     [observable],
   )
-  const getSnapshot = useCallback(() => (observable ? standVon(observable) : leer), [observable, leer])
+  const getSnapshot = useCallback((): Snapshot<T> => {
+    const value = observable ? observable.current : empty
+    const loaded = observable ? observable.loaded !== false : true
+    const vorher = zuletzt.current
+    if (vorher && Object.is(vorher.value, value) && vorher.loaded === loaded) return vorher
+    const neu = { value, loaded }
+    zuletzt.current = neu
+    return neu
+  }, [observable, empty])
 
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
   return { data: snapshot.value, isLoading: !snapshot.loaded }
