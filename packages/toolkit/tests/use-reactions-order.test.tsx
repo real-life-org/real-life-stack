@@ -2,9 +2,11 @@
 import { act, createElement } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, describe, expect, it } from "vitest"
-import type { Item } from "@real-life/data-interface"
+import { SYSTEM_ITEM_TYPES, type Item } from "@real-life/data-interface"
 import { MockConnector } from "@real-life/mock-connector"
 import { ConnectorProvider } from "../src/hooks/connector-context"
+import { groupVocabulary } from "../src/hooks/use-group-vocabulary"
+import { contentTypesFromRegister } from "../src/components/composer/content-types"
 import { useReactions, useReactionUsers, type UseReactionsResult, type UseReactionUsersResult } from "../src/hooks/use-reactions"
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -19,8 +21,10 @@ import { useReactions, useReactionUsers, type UseReactionsResult, type UseReacti
 const ME = "me"
 const POST = "post-1"
 
-const reaction = (id: string, emoji: string, by: string, createdAt: string, type = "reaction"): Item =>
-  ({ id, type, createdAt, createdBy: by, data: { emoji },
+const REACTION_IRI = "https://real-life-stack.org/vocab/base/v1#Reaction"
+
+const reaction = (id: string, emoji: string, by: string, createdAt: string, type: string | string[] = "reaction"): Item =>
+  ({ id, type: type as string, createdAt, createdBy: by, data: { emoji },
      relations: [{ predicate: "reactsTo", target: `item:${POST}` }] }) as Item
 
 async function mountReactions(items: Item[]) {
@@ -198,5 +202,83 @@ describe("useReactions with newest-first related items", () => {
     await view.show("post-2")
     await view.settle()
     expect(view.hook().error).toBeNull()
+  })
+
+  it("taking a reaction back whose READ fails reports a read failure, not a write failure", async () => {
+    const view = await mountReactions([reaction("r-mine", "👍", ME, "2026-01-01T00:00:01.000Z")])
+    cleanup = view.unmount
+    view.connector.getRelatedItems = async () => { throw new Error("offline") }
+
+    await act(async () => { await view.hook().react("👍") })
+    await view.settle()
+
+    expect(view.hook().error).toMatchObject({ emoji: "👍", readFailed: true, failedDeletes: [], writeFailed: false })
+    expect(view.hook().data.map((r) => `${r.emoji}${r.count}${r.isMyReaction ? "*" : ""}`)).toEqual(["👍1*"])
+  })
+})
+
+describe("a reaction is a reaction in every spelling of its class", () => {
+  const pills = (view: Awaited<ReturnType<typeof mountReactions>>) =>
+    view.hook().data.map((r) => `${r.emoji}${r.count}${r.isMyReaction ? "*" : ""}`)
+  const ownLeft = async (view: Awaited<ReturnType<typeof mountReactions>>) =>
+    (await view.connector.getRelatedItems(POST, "reactsTo", { direction: "to" }))
+      .filter((item) => item.createdBy === ME)
+      .map((item) => item.id)
+
+  for (const [label, type] of [["full class IRI", REACTION_IRI], ["class set with the IRI", ["note", REACTION_IRI]], ["class set with the short name", ["note", "reaction"]]] as const) {
+    it(`${label}: counted, listed, taken back and replaced`, async () => {
+      for (const click of ["👍", "❤️"]) {
+        const view = await mountReactions([
+          reaction("r-mine", "👍", ME, "2026-01-01T00:00:01.000Z", type as string | string[]),
+          reaction("r-a", "🎉", "a", "2026-01-01T00:00:02.000Z"),
+        ])
+        expect(pills(view)).toEqual(["🎉1", "👍1*"])
+        expect(view.users().data).toHaveLength(2)
+
+        await act(async () => { await view.hook().react(click) })
+        await view.settle()
+
+        const left = await ownLeft(view)
+        expect(left).not.toContain("r-mine")
+        expect(left).toHaveLength(click === "👍" ? 0 : 1)
+        await view.unmount()
+      }
+    })
+  }
+
+  it("mixed stock — an old own reaction under the IRI and a new one under the short name — counts both and replaces both", async () => {
+    for (const click of ["👍", "❤️"]) {
+      const view = await mountReactions([
+        reaction("r-old", "👍", ME, "2026-01-01T00:00:01.000Z", REACTION_IRI),
+        reaction("r-new", "👍", ME, "2026-01-01T00:00:02.000Z"),
+      ])
+      expect(pills(view)).toEqual(["👍2*"])
+      expect(view.users().data).toHaveLength(2)
+
+      await act(async () => { await view.hook().react(click) })
+      await view.settle()
+
+      const left = await ownLeft(view)
+      expect(left.filter((id) => id === "r-old" || id === "r-new")).toEqual([])
+      expect(pills(view)).toEqual(click === "👍" ? [] : ["❤️1*"])
+      await view.unmount()
+    }
+  })
+})
+
+describe("system types are never offered as content types", () => {
+  it("not in the create menu (register) and not in the filter vocabulary, in any spelling", () => {
+    const created = contentTypesFromRegister().map((t) => t.id)
+    for (const type of SYSTEM_ITEM_TYPES) expect(created).not.toContain(type)
+
+    const items = [
+      reaction("r1", "👍", "a", "2026-01-01T00:00:01.000Z"),
+      reaction("r2", "👍", "a", "2026-01-01T00:00:01.000Z", REACTION_IRI),
+      reaction("r3", "👍", "a", "2026-01-01T00:00:01.000Z", ["note", REACTION_IRI]),
+      { id: "c1", type: "https://real-life-stack.org/vocab/base/v1#Comment", createdAt: "2026-01-01T00:00:01.000Z", createdBy: "a", data: {} } as Item,
+      { id: "l1", type: "https://real-life-stack.org/vocab/relation/v1#Relation", createdAt: "2026-01-01T00:00:01.000Z", createdBy: "a", data: {} } as Item,
+      { id: "p1", type: "post", createdAt: "2026-01-01T00:00:01.000Z", createdBy: "a", data: {} } as Item,
+    ]
+    expect(groupVocabulary(items).types.map((t) => t.id)).toEqual(["post"])
   })
 })

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, startTransition } from "react"
 import type { Item } from "@real-life/data-interface"
-import { isWritable, hasRelations, hasUserLookup, isAuthenticatable, deriveContext, hasItemType } from "@real-life/data-interface"
+import { isWritable, hasRelations, hasUserLookup, isAuthenticatable, deriveContext, isReaction } from "@real-life/data-interface"
 import { useConnector } from "./connector-context"
 import { standingMark, standingStateCounts, useCanVerifyItems, useItemStandings } from "./use-item-standing"
 
@@ -21,12 +21,9 @@ export interface AggregatedReaction {
   userIds?: string[]
 }
 
-/**
- * What a reaction is: an item of type `reaction`. `reactsTo` alone does not
- * make one — the pills count only these, and taking a reaction back deletes
- * only these.
- */
-const isReaction = (item: Item) => hasItemType(item, "reaction")
+// What a reaction is: `isReaction` from data-interface — an item of class
+// `reaction` in any spelling. `reactsTo` alone does not make one: the pills,
+// the reaction users and taking a reaction back all use this one rule.
 
 /**
  * What went wrong in the last attempt to react (`useReactions().error`).
@@ -35,6 +32,8 @@ const isReaction = (item: Item) => hasItemType(item, "reaction")
 export interface ReactionFailure {
   /** The emoji the attempt was for. */
   emoji: string
+  /** Reading the current reactions (or the user) failed; nothing was changed. */
+  readFailed: boolean
   /** Own reaction items that could not be deleted (ids). The others were deleted. */
   failedDeletes: string[]
   /** Writing the new reaction failed (or was skipped because a delete failed). */
@@ -186,6 +185,8 @@ export function useReactions(itemId: string): UseReactionsResult {
     const isSameEmoji = myReaction === emoji
     setPending({ emoji: isSameEmoji ? null : emoji })
 
+    // Which step a thrown error belongs to: reading, or writing the new reaction.
+    let stage: "read" | "write" = "read"
     try {
       const existingReactions = await writableConnector.getRelatedItems(itemId, "reactsTo", { direction: "to" })
       if (latestRef.current !== requestId) return
@@ -214,13 +215,14 @@ export function useReactions(itemId: string): UseReactionsResult {
       if (failedDeletes.length > 0) {
         if (latestRef.current === requestId) {
           setPending(null)
-          setFailure({ connector, itemId, value: { emoji, failedDeletes, writeFailed: !isSameEmoji, causes } })
+          setFailure({ connector, itemId, value: { emoji, readFailed: false, failedDeletes, writeFailed: !isSameEmoji, causes } })
         }
         return
       }
       if (latestRef.current !== requestId) return
 
       if (!isSameEmoji) {
+        stage = "write"
         const data = { emoji }
         const written = await writableConnector.createItem({
           type: "reaction",
@@ -238,7 +240,7 @@ export function useReactions(itemId: string): UseReactionsResult {
       // The overlay drops, so the pills show the stored state; `error` says what failed.
       if (latestRef.current === requestId) {
         setPending(null)
-        setFailure({ connector, itemId, value: { emoji, failedDeletes: [], writeFailed: true, causes: [cause] } })
+        setFailure({ connector, itemId, value: { emoji, readFailed: stage === "read", failedDeletes: [], writeFailed: stage === "write", causes: [cause] } })
       }
     }
   }, [connector, itemId, myReaction, currentUserId])
