@@ -13,6 +13,8 @@ export interface Reply {
   chunkBytes?: number
   /** After the bytes, let reading the body fail with this value. */
   failWith?: { value: unknown }
+  /** The body arrives only once this promise resolves. */
+  bodyGate?: Promise<void>
 }
 
 export interface RecordedRequest {
@@ -20,6 +22,8 @@ export interface RecordedRequest {
   headers: Headers
   signal: AbortSignal | undefined
   answered: boolean
+  /** The Response handed out, to see whether its body was read. */
+  response?: Response
 }
 
 interface Pending {
@@ -70,7 +74,7 @@ export class FakeHttp {
     const [pending] = this.#pending.splice(index, 1)
     pending.request.answered = true
     if (answer instanceof Error) pending.reject(answer)
-    else pending.resolve(toResponse(answer))
+    else pending.resolve(pending.request.response = toResponse(answer))
   }
 
   /** Let `fetch` reject with any value, also one that is not an Error. */
@@ -110,7 +114,8 @@ function toResponse(reply: Reply): Response {
   const stream = bytes === null
     ? null
     : new ReadableStream<Uint8Array>({
-      start(controller) {
+      async pull(controller) {
+        await reply.bodyGate
         const step = chunk ?? Math.max(bytes.byteLength, 1)
         for (let at = 0; at < bytes.byteLength; at += step) controller.enqueue(bytes.slice(at, at + step))
         if (reply.failWith) controller.error(reply.failWith.value)

@@ -246,9 +246,12 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     if (source.inflight) return source.inflight.done
     if (source.timer !== null) clearTimeout(source.timer)
     source.timer = null
-    const inflight = { controller: new AbortController(), done: Promise.resolve() }
+    // Registered, with the promise callers wait for, before the transport
+    // is called: a refresh from inside fetch joins this request.
+    let finish = () => {}
+    const inflight = { controller: new AbortController(), done: new Promise<void>((resolve) => { finish = resolve }) }
     source.inflight = inflight
-    inflight.done = (async () => {
+    void (async () => {
       let conditional = true
       for (;;) {
         // Every way out of a request, also a rejection nobody foresaw, ends in #commit.
@@ -264,7 +267,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
         conditional = false
       }
       this.#plan(source)
-    })()
+    })().finally(finish)
     return inflight.done
   }
 
@@ -315,6 +318,8 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     } catch (cause) {
       return failure("network", `request failed: ${describe(cause)}`)
     }
+    // After the timeout or dispose nothing more is read and no app code runs.
+    if (signal.aborted) return failure("network", "request aborted")
     if (response.status === 304) {
       void response.body?.cancel().catch(() => {})
       return { kind: "not-modified", confirms }
@@ -326,6 +331,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     }
     const body = await readBody(response, this.#maxBytes)
     if (!body.ok) return body.outcome
+    if (signal.aborted) return failure("network", "request aborted")
     let raw: unknown
     try {
       raw = JSON.parse(body.text)

@@ -309,6 +309,74 @@ describe("notifying several views (review #664)", () => {
   })
 })
 
+describe("no app code after the end of a request (review #664)", () => {
+  it("a refresh from inside fetch joins the request and waits for its end", async () => {
+    let reentered: Promise<void> | undefined
+    let reenteredDone = false
+    const inner = http.fetch
+    const c = connect({
+      fetch: (input, init) => {
+        if (!reentered) {
+          reentered = c.refresh()
+          void reentered.then(() => { reenteredDone = true })
+        }
+        return inner(input, init)
+      },
+    })
+    await c.init()
+    await settle()
+    expect(http.requests).toHaveLength(1)
+    expect(reenteredDone).toBe(false)
+    http.reply(URL_A, json(doc(item("one"))))
+    await settle()
+    expect(reenteredDone).toBe(true)
+    expect(http.requests).toHaveLength(1)
+  })
+
+  it("a late answer after the timeout is not read at all", async () => {
+    const c = connect({ timeoutMs: 1_000 })
+    await c.init()
+    const [open] = http.requestsTo(URL_A, true)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await settle()
+    http.replyTo(open, json(doc(item("late"))))
+    await settle()
+    expect(open.response?.bodyUsed).toBe(false)
+  })
+
+  it("a timeout while the body arrives keeps the transform from running", async () => {
+    const transform = vi.fn((raw: unknown) => raw)
+    const c = connect({ timeoutMs: 1_000, sources: [{ id: "a", url: URL_A, transform }] })
+    await c.init()
+    let open = () => {}
+    const gate = new Promise<void>((resolve) => { open = resolve })
+    http.reply(URL_A, { ...json(doc(item("slow"))), bodyGate: gate })
+    await settle()
+    await vi.advanceTimersByTimeAsync(1_000)
+    open()
+    await settle()
+    expect(transform).not.toHaveBeenCalled()
+    expect(c.observeSourceStatus().current[0]).toMatchObject({ state: "failed", error: { kind: "network" } })
+  })
+
+  it.each([
+    ["the timeout", async (_c: JsonConnector) => { await vi.advanceTimersByTimeAsync(1_000) }],
+    ["dispose", async (c: JsonConnector) => { await c.dispose() }],
+  ])("after %s, a late answer reaches neither the body nor the transform", async (_name, end) => {
+    const transform = vi.fn((raw: unknown) => raw)
+    const c = connect({ timeoutMs: 1_000, sources: [{ id: "a", url: URL_A, transform }] })
+    await c.init()
+    await settle()
+    const [open] = http.requestsTo(URL_A, true)
+    await end(c)
+    await settle()
+    expect(open.signal?.aborted).toBe(true)
+    http.replyTo(open, json(doc(item("late"))))
+    await settle()
+    expect(transform).not.toHaveBeenCalled()
+  })
+})
+
 describe("interval and timeout", () => {
   it("without intervalMs a source loads once and then only on refresh()", async () => {
     const c = connect()
