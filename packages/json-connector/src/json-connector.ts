@@ -199,6 +199,8 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
    */
   async refresh(sourceId?: string): Promise<void> {
     if (this.#disposed) return
+    // Without init() nothing loads (spec 13).
+    if (!this.#started) throw new Error("JsonConnector: call init() first; refresh() does not start the connector")
     const sources = sourceId === undefined ? this.#sources : this.#sources.filter((s) => s.id === sourceId)
     if (sources.length === 0) throw new Error(`unknown source: ${sourceId}`)
     await Promise.all(sources.map((source) => this.#load(source)))

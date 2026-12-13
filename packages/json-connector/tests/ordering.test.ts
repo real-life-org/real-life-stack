@@ -565,6 +565,13 @@ describe("broken loggers and other inputs (review #664, round 4)", () => {
     expect(Object.is(after.data.v, -0)).toBe(true)
   })
 
+  it("refresh() before init() refuses, and nothing loads", async () => {
+    const c = connect()
+    await expect(c.refresh()).rejects.toThrow(/init\(\) first/)
+    await settle()
+    expect(http.requests).toHaveLength(0)
+    expect(c.observe({}).loaded).toBe(false)
+  })
 })
 
 describe("interval and timeout", () => {
