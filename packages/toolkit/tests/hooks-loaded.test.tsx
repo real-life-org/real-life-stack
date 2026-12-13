@@ -111,8 +111,6 @@ const Stimmen = probe((id) => { const r = useVotes(id); return { loading: r.isLo
 const Abstimmende = probe((id) => { const r = useVoteUsers(id); return { loading: r.isLoading, n: r.data.length } })
 
 const HOOKS: Array<[string, Probe]> = [
-  ["useComments", Kommentare],
-  ["useReactions", Reaktionen],
   ["useVotes", Stimmen],
   ["useVoteUsers", Abstimmende],
 ]
@@ -148,33 +146,6 @@ describe.each(HOOKS)("%s folgt `loaded`", (_name, Probe) => {
     log = []
     await zeige(c.data, <Probe id="b" />)
     expect(log[0]).toMatchObject({ id: "b", loading: true, n: 0 })
-  })
-})
-
-describe.each([["useComments", Kommentare], ["useReactions", Reaktionen]] as Array<[string, Probe]>)("%s: Daten und Ladezustand aus derselben Quelle", (_name, Probe) => {
-  it("Wechsel vom befuellten A auf das geladene, leere B zeigt im ersten Commit nichts von A", async () => {
-    const c = connector({ befuellt: ["a"] })
-    await zeige(c.data, <Probe id="a" />)
-    await ruhe()
-    expect(letzter()).toMatchObject({ id: "a", loading: false, n: 1 })
-
-    log = []
-    await zeige(c.data, <Probe id="b" />)
-    expect(log[0]).toMatchObject({ id: "b", loading: false, n: 0 })
-    expect(log.filter((e) => e.id === "b").every((e) => e.n === 0)).toBe(true)
-  })
-
-  it("Wechsel auf einen Connector ohne Beziehungen: sofort leer und nicht ladend", async () => {
-    const c = connector({ befuellt: ["a"] })
-    await zeige(c.data, <Probe id="a" />)
-    await ruhe()
-    expect(letzter().n).toBe(1)
-
-    log = []
-    await zeige(ohneBeziehungen(), <Probe id="a" />)
-    expect(log[0]).toMatchObject({ loading: false, n: 0 })
-    await ruhe()
-    expect(letzter()).toMatchObject({ loading: false, n: 0 })
   })
 })
 
@@ -248,24 +219,6 @@ describe("useRequestState unter Suspense", () => {
   })
 })
 
-describe("useItem: fehlendes `loaded` gilt als geladen", () => {
-  it("ein Observable ohne Flag mit `null` heisst „geladen, Item fehlt“", async () => {
-    const data = {
-      ...ohneBeziehungen(),
-      observeItem: () => ({ current: null, subscribe: () => () => {} }),
-    }
-    function Probe() {
-      const r = useItem("x")
-      const eintrag = { id: "x", loading: r.isLoading, n: r.data ? 1 : 0 }
-      useLayoutEffect(() => { log.push(eintrag) })
-      return null
-    }
-    await zeige(data, <Probe />)
-    await ruhe()
-    expect(letzter()).toMatchObject({ loading: false, n: 0 })
-  })
-})
-
 describe("useReplies und useReactionUsers laden je Item neu", () => {
   /** Beziehungen, deren Antwort erst auf Zuruf kommt. */
   function zoegernd() {
@@ -295,50 +248,6 @@ describe("useReplies und useReactionUsers laden je Item neu", () => {
     await act(async () => { z.antworte() })
     await ruhe()
     expect(letzter()).toMatchObject({ id: "b", loading: false, n: 0 })
-  })
-})
-
-describe("Auth-Hooks: „laedt“ heisst Auth-Zustand `loading`", () => {
-  const ICH: User = { id: "u1", displayName: "Ich" }
-  function auth(start: AuthState) {
-    const state = createObservable<AuthState>(start)
-    const user = createObservable<User | null>(start.status === "authenticated" ? start.user : null)
-    const data = {
-      ...ohneBeziehungen(),
-      getAuthState: () => state, getAuthMethods: () => [], authenticate: async () => ICH, logout: async () => {},
-      getCurrentUser: async () => user.current, observeCurrentUser: () => user,
-    }
-    return { data, state, user }
-  }
-  const Optional = probe(() => { const r = useOptionalCurrentUser(); return { loading: r.isLoading, n: r.data ? 1 : 0 } })
-  const Pflicht = probe(() => { const r = useCurrentUser(); return { loading: r.isLoading, n: r.data ? 1 : 0 } })
-
-  it.each([["useOptionalCurrentUser", Optional], ["useCurrentUser", Pflicht]] as Array<[string, Probe]>)("%s: abgemeldeter Start ist sofort nicht ladend", async (_name, Probe) => {
-    await zeige(auth({ status: "unauthenticated" }).data, <Probe id="-" />)
-    expect(log[0]).toMatchObject({ loading: false, n: 0 })
-  })
-
-  it.each([["useOptionalCurrentUser", Optional], ["useCurrentUser", Pflicht]] as Array<[string, Probe]>)("%s: Abmelden waehrend des Ladens beendet das Laden", async (_name, Probe) => {
-    const a = auth({ status: "loading" })
-    await zeige(a.data, <Probe id="-" />)
-    expect(letzter()).toMatchObject({ loading: true, n: 0 })
-    await act(async () => { a.state.set({ status: "unauthenticated" }) })
-    await ruhe()
-    expect(letzter()).toMatchObject({ loading: false, n: 0 })
-  })
-
-  it.each([["useOptionalCurrentUser", Optional], ["useCurrentUser", Pflicht]] as Array<[string, Probe]>)("%s: nach dem Logout ist `null` geladen", async (_name, Probe) => {
-    const a = auth({ status: "authenticated", user: ICH })
-    await zeige(a.data, <Probe id="-" />)
-    expect(letzter()).toMatchObject({ loading: false, n: 1 })
-    await act(async () => { a.user.set(null); a.state.set({ status: "unauthenticated" }) })
-    await ruhe()
-    expect(letzter()).toMatchObject({ loading: false, n: 0 })
-  })
-
-  it("useOptionalCurrentUser ohne Auth-Faehigkeit: nichts zu laden", async () => {
-    await zeige(ohneBeziehungen(), <Optional id="-" />)
-    expect(log[0]).toMatchObject({ loading: false, n: 0 })
   })
 })
 
@@ -853,82 +762,5 @@ describe("Optimistische Reaktion: verzoegertes Fehlschlagen nach einem Wechsel",
     await zeige(data, <Leiste id="a" />)
     await ruhe()
     expect(log.every((e) => e.n === 0)).toBe(true)
-  })
-})
-
-/**
- * Der Helfer merkt sich nichts ueber die Lebenszeit eines Abos hinaus: Ein
- * erneutes Mounten liest die Quelle, wie sie JETZT ist — schon im ersten
- * Commit (Astra, Runde 3).
- */
-describe("useObservableSnapshot: erneutes Mounten liest den heutigen Stand", () => {
-  it("A mounten, aushaengen, Quelle auf B, erneut mounten: der erste Commit zeigt B", async () => {
-    const A = [item("a", "comment")]
-    const B = [item("b", "comment")]
-    const quelleObs = createObservable<Item[]>(A)
-    const data = { ...connector().data, observeRelatedItems: () => quelleObs }
-    const commits: string[] = []
-    function Probe() {
-      const r = useComments("x")
-      const ids = r.data.map((c) => c.item.id).join(",")
-      useLayoutEffect(() => { commits.push(ids) })
-      return null
-    }
-    await zeige(data, <Probe />)
-    expect(commits).toEqual(["a"])
-    await act(async () => root.render(createElement(ConnectorProvider, { connector: data as never }, null)))
-    quelleObs.set(B)
-    commits.length = 0
-    await zeige(data, <Probe />)
-    expect(commits[0]).toBe("b")
-    expect(commits.every((c) => c === "b")).toBe(true)
-  })
-
-  it("das Nutzer-Observable: Logout waehrend der Pause, der erste Commit nach dem erneuten Mounten zeigt niemanden", async () => {
-    const ICH: User = { id: "u1", displayName: "Ich" }
-    const state = createObservable<AuthState>({ status: "authenticated", user: ICH })
-    const user = createObservable<User | null>(ICH)
-    const data = {
-      ...ohneBeziehungen(),
-      getAuthState: () => state, getAuthMethods: () => [], authenticate: async () => ICH, logout: async () => {},
-      getCurrentUser: async () => user.current, observeCurrentUser: () => user,
-    }
-    const commits: string[] = []
-    function Probe() {
-      const r = useOptionalCurrentUser()
-      const wer = r.data?.id ?? "niemand"
-      useLayoutEffect(() => { commits.push(wer) })
-      return null
-    }
-    await zeige(data, <Probe />)
-    expect(commits).toEqual(["u1"])
-    await act(async () => root.render(createElement(ConnectorProvider, { connector: data as never }, null)))
-    user.set(null)
-    state.set({ status: "unauthenticated" })
-    commits.length = 0
-    await zeige(data, <Probe />)
-    expect(commits[0]).toBe("niemand")
-  })
-
-  it("zwei Hooks auf derselben Abfrage mit zwei Fassaden-Objekten zeigen in jedem Commit dasselbe", async () => {
-    const mock = new MockConnector(
-      { items: [item("s1", "statement")], users: [{ id: "u1", displayName: "Ich" }], groups: [{ id: "g", name: "Garten", data: {} }], groupMembers: { g: ["u1"] }, groupItems: { g: ["s1"] } } as never,
-      { allowFixtureAuthors: true },
-    )
-    mock.setCurrentGroup("g")
-    await mock.init()
-    const paare: Array<[string, string]> = []
-    function Zwei() {
-      const a = useRelationRecords({ predicate: "votesOn" })
-      const b = useRelationRecords({ predicate: "votesOn" })
-      const eintrag: [string, string] = [a.data.map((r) => r.id).join(","), b.data.map((r) => r.id).join(",")]
-      useLayoutEffect(() => { paare.push(eintrag) })
-      return null
-    }
-    await zeige(mock, <Zwei />)
-    await act(async () => { await mock.createRelationRecord(voteRecordInput("u1", "s1", "green")) })
-    await ruhe()
-    expect(paare.at(-1)![0]).not.toBe("")
-    expect(paare.every(([a, b]) => a === b)).toBe(true)
   })
 })

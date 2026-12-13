@@ -117,6 +117,13 @@ describeDataInterfaceContract("WotConnector", {
   observesGroupScopeLive: false,
   // Direkt ins Space-Dokument, ohne Ingress: genau so taucht ein fremdes
   // Item in Wirklichkeit auf — es kommt per Sync von einem anderen Geraet.
+  // Synced data with its own createdAt, planted in the space doc.
+  async seedStampedItems({ connector }, items) {
+    const value = connector as unknown as { currentHandle: { getDoc(): { items: Record<string, unknown> } }; itemCache: unknown }
+    const doc = value.currentHandle.getDoc()
+    for (const item of items) doc.items[item.id] = { ...item, data: item.data ?? {} }
+    value.itemCache = null
+  },
   async seedForeignItem({ connector }, item) {
     const doc = (connector as unknown as { currentHandle: { getDoc(): { items: Record<string, unknown> } } })
       .currentHandle.getDoc()

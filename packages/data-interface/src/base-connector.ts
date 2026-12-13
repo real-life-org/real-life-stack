@@ -23,6 +23,8 @@ import type {
   IncomingEvent,
 } from "./index.js"
 import { itemTypes, normalizeItemType } from "./type-manifest.js"
+import { compareInstants, instantOf } from "./instant.js"
+export { compareInstants, instantOf, type Instant } from "./instant.js"
 
 // --- Shared Helpers for Connector implementations ---
 
@@ -169,11 +171,58 @@ export function matchesFilter(item: Item, filter: ItemFilter): boolean {
 }
 
 /**
+ * The one order for item lists that are paginated (reaktivitaet.md §8,
+ * "Filter → Sort → Slice"): newest `createdAt` first. Instants are compared
+ * without loss (`instantOf`): zone offsets fold into UTC, every digit of the
+ * fraction counts, so "…00Z" and "…00.000Z" are the same moment and two
+ * items one nanosecond apart are not. A `createdAt` that is not an RFC 3339
+ * date-time counts as oldest. Equal instants break by `id` in code-point
+ * order, ascending, so the result never depends on storage order.
+ */
+export function compareNewestFirst(a: Item, b: Item): number {
+  const byTime = compareCreatedAt(b.createdAt, a.createdAt)
+  if (byTime !== 0) return byTime
+  return compareCodePoints(a.id, b.id)
+}
+
+/** Earlier → negative; an unreadable value is earlier than every readable one. */
+function compareCreatedAt(a: string, b: string): number {
+  const left = instantOf(a)
+  const right = instantOf(b)
+  if (left && right) return compareInstants(left, right)
+  if (left) return 1
+  if (right) return -1
+  return 0
+}
+
+/** Code-point order (`<` on strings compares UTF-16 code units instead). */
+function compareCodePoints(a: string, b: string): number {
+  const left = a[Symbol.iterator]()
+  const right = b[Symbol.iterator]()
+  for (;;) {
+    const l = left.next()
+    const r = right.next()
+    if (l.done || r.done) return l.done && r.done ? 0 : l.done ? -1 : 1
+    const diff = l.value.codePointAt(0)! - r.value.codePointAt(0)!
+    if (diff !== 0) return diff
+  }
+}
+
+/** Copy of `items` in the order of `compareNewestFirst`. */
+export function sortNewestFirst<T extends Item>(items: readonly T[]): T[] {
+  return [...items].sort(compareNewestFirst)
+}
+
+/**
  * Find related items with support for forward, reverse, and bidirectional lookups.
  *
  * - "from" (default): item has relation → find targets
  * - "to": find items whose relations point TO this item (reverse/incoming)
- * - "both": union of "from" and "to"
+ * - "both": union of "from" and "to"; an item connected in both directions
+ *   appears once
+ *
+ * The result is ordered by `compareNewestFirst` before `limit`/`offset` cut a
+ * window (reaktivitaet.md §8) — the same order for every direction.
  */
 export function findRelatedItems(
   itemId: string,
@@ -223,7 +272,7 @@ export function findRelatedItems(
     }
   }
 
-  return applyPagination(results, options?.limit, options?.offset)
+  return applyPagination(sortNewestFirst(results), options?.limit, options?.offset)
 }
 
 const DEFAULT_GROUP: Group = { id: "default", name: "Default" }

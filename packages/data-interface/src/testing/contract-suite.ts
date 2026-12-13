@@ -16,7 +16,7 @@
  * vitest is a peer of the consuming test runner, never a runtime dependency.
  */
 import { describe, expect, it } from "vitest"
-import type { DataInterface, Item, RelationRecord } from "../index.js"
+import type { DataInterface, Item, Observable, RelationRecord } from "../index.js"
 import {
   deriveRelationRecordId,
   hasClaimVerification,
@@ -28,6 +28,7 @@ import {
   hasItemClaimVerification,
   hasRelations,
   isWritable,
+  sortNewestFirst,
 } from "../index.js"
 
 export interface ContractContext {
@@ -58,6 +59,16 @@ export interface ContractHarness {
   seedForeignItem?(context: ContractContext, item: { id: string; type: string; createdBy: string; data?: Record<string, unknown>; relations?: Item["relations"] }): Promise<void>
   /** Reason this harness cannot seed a foreign author — documents the gap. */
   cannotSeedForeignItem?: string
+  /**
+   * Plant items with a GIVEN `createdAt` directly in the store, bypassing
+   * the ingress — how stored or synced data reaches a connector. Needed for
+   * the shared order profile (reaktivitaet.md §8): equal instants, zone
+   * spellings, second 60. Without it the case is reported as skipped (with
+   * `cannotSeedStampedItems` as the reason, if given).
+   */
+  seedStampedItems?(context: ContractContext, items: Item[]): Promise<void>
+  /** Reason this harness cannot plant stamped items — documents the gap. */
+  cannotSeedStampedItems?: string
   /** A second space an item could be moved INTO, or null if unavailable. */
   movableTarget?(context: ContractContext): Promise<string | null>
   /**
@@ -212,6 +223,76 @@ export function describeDataInterfaceContract(name: string, harness: ContractHar
           expect(new Set([page1[0]!.id, page2[0]!.id])).toEqual(new Set([first.id, second.id]))
         })
       })
+      it("related items: newest first across both directions, then limit/offset (reaktivitaet §8)", async () => {
+        await withConnector(async ({ connector, currentUserId }) => {
+          if (!isWritable(connector) || !hasRelations(connector)) return
+          const type = unique("ct-related")
+          const predicate = unique("ct-rel")
+          // No pauses: a connector may stamp createdAt in whole seconds, so the
+          // three items can share an instant. The expected order is derived
+          // from what the connector actually stamped — newest first, ties by
+          // id (compareNewestFirst). The helper tests pin the order with
+          // fixed timestamps.
+          const old = await connector.createItem({ type, createdBy: currentUserId, data: { title: "old" } })
+          const root = await connector.createItem({
+            type,
+            createdBy: currentUserId,
+            data: { title: "root" },
+            relations: [{ predicate, target: `item:${old.id}` }],
+          })
+          const fresh = await connector.createItem({
+            type,
+            createdBy: currentUserId,
+            data: { title: "fresh" },
+            relations: [{ predicate, target: `item:${root.id}` }],
+          })
+          const stamped = await Promise.all([old.id, fresh.id].map((id) => connector.getItem(id)))
+          const expected = sortNewestFirst(stamped.map((item) => item!)).map((item) => item.id)
+
+          const all = await connector.getRelatedItems(root.id, predicate, { direction: "both" })
+          expect(all.map((i) => i.id)).toEqual(expected)
+          const first = await connector.getRelatedItems(root.id, predicate, { direction: "both", limit: 1 })
+          expect(first.map((i) => i.id)).toEqual(expected.slice(0, 1))
+          const second = await connector.getRelatedItems(root.id, predicate, { direction: "both", limit: 1, offset: 1 })
+          expect(second.map((i) => i.id)).toEqual(expected.slice(1, 2))
+        })
+      })
+
+      // Optional for harnesses: one written before seedStampedItems existed keeps
+      // running; the case then shows as skipped, with the reason in its name.
+      const profileCase = "related items follow the shared order profile: equal instants by id, zone spellings, second 60 last (reaktivitaet §8)"
+      const profileSkip = harness.seedStampedItems
+        ? null
+        : harness.cannotSeedStampedItems ?? "harness has no seedStampedItems"
+      ;(profileSkip === null ? it : it.skip)(profileSkip === null ? profileCase : `${profileCase} — skipped: ${profileSkip}`, async () => {
+        await withConnector(async (context) => {
+          const { connector, currentUserId } = context
+          if (!hasRelations(connector)) return
+          const p = unique("ct-profile")
+          const id = (name: string) => `${p}-${name}`
+          const stamped = (name: string, createdAt: string, relations?: Item["relations"]): Item =>
+            ({ id: id(name), type: "post", createdAt, createdBy: currentUserId, data: { title: name }, ...(relations ? { relations } : {}) }) as Item
+          const toRoot = [{ predicate: p, target: `item:${id("root")}` }]
+          await harness.seedStampedItems!(context, [
+            // root points at "a" (forward); everything else points at root (reverse).
+            stamped("root", "2026-01-01T00:00:00Z", [{ predicate: p, target: `item:${id("a")}` }]),
+            stamped("z", "2026-01-02T02:00:00+02:00", toRoot), // same instant as "a", other spelling
+            stamped("a", "2026-01-02T00:00:00.000Z"),
+            stamped("nano", "2026-01-02T00:00:00.000000001Z", toRoot),
+            stamped("leap", "2016-12-31T23:59:60Z", toRoot), // not an instant in this profile: last
+            stamped("old", "2026-01-01T00:00:00Z", toRoot),
+            // Valid and older than the 2016 leap second: only "unreadable counts as
+            // oldest" puts "leap" behind it — a reading that accepts second 60 would not.
+            stamped("older", "2015-06-30T12:00:00Z", toRoot),
+          ])
+          const ids = (items: Item[]) => items.map((item) => item.id)
+          const all = await connector.getRelatedItems(id("root"), p, { direction: "both" })
+          expect(ids(all)).toEqual(["nano", "a", "z", "old", "older", "leap"].map(id))
+          const window = await connector.getRelatedItems(id("root"), p, { direction: "both", limit: 2, offset: 1 })
+          expect(ids(window)).toEqual(["a", "z"].map(id))
+        })
+      })
+
       it("filters by bbox — positional items inside the box, everything else out", async () => {
         await withConnector(async ({ connector, currentUserId }) => {
           if (!isWritable(connector)) return
@@ -756,50 +837,6 @@ export function describeDataInterfaceContract(name: string, harness: ContractHar
         expect(observable.current).toBe(first)
         expect(observable.loaded).toBe(firstLoaded)
       }
-      /**
-       * Beobachtet ein Observable VOR einer Aenderung: zaehlt die Meldungen
-       * und wartet, bis nach einer Meldung `bedingung` gilt. Das Abo ist
-       * auch dann sicher, wenn `subscribe` synchron zurueckruft.
-       */
-      const beobachte = (observable: { subscribe(cb: () => void): () => void }) => {
-        let meldungen = 0
-        const warten: Array<() => void> = []
-        let stop: (() => void) | undefined
-        let beendet = false
-        stop = observable.subscribe(() => {
-          meldungen += 1
-          for (const pruefe of [...warten]) pruefe()
-        })
-        if (beendet) stop()
-        return {
-          meldungen: () => meldungen,
-          /** Wartet auf eine Meldung nach `seit` (Zaehlerstand), nach der `bedingung` gilt. */
-          bisGemeldet: (bedingung: () => boolean, seit = 0) => new Promise<void>((resolve) => {
-            const pruefe = () => {
-              if (meldungen <= seit || !bedingung()) return
-              warten.splice(warten.indexOf(pruefe), 1)
-              resolve()
-            }
-            warten.push(pruefe)
-            pruefe()
-          }),
-          ende: () => {
-            beendet = true
-            stop?.()
-          },
-        }
-      }
-      /** Wartet, bis `bedingung` gilt — ohne Meldungen zu verlangen (fuer den Ausgangsstand). */
-      const bis = async (observable: { subscribe(cb: () => void): () => void }, bedingung: () => boolean) => {
-        if (bedingung()) return
-        const b = beobachte(observable)
-        try {
-          await b.bisGemeldet(bedingung, -1)
-        } finally {
-          b.ende()
-        }
-      }
-
       it("observe: current is the same reference when read twice", async () => {
         await withConnector(async ({ connector }) => {
           zweimal(connector.observe({}))
@@ -842,19 +879,8 @@ export function describeDataInterfaceContract(name: string, harness: ContractHar
           if (!isWritable(connector)) return
           const type = unique("ct-change")
           const observable = connector.observe({ type })
-          await bis(observable, () => observable.loaded !== false)
-          const vorher = observable.current
-          // Vor dem Schreiben abonnieren: Die Aenderung MUSS gemeldet werden.
-          const b = beobachte(observable)
-          try {
-            const seit = b.meldungen()
-            const created = await connector.createItem({ type, createdBy: currentUserId, data: { title: "a" } })
-            await b.bisGemeldet(() => observable.current.some(({ id }) => id === created.id), seit)
-            expect(b.meldungen()).toBeGreaterThan(seit)
-            expect(observable.current).not.toBe(vorher)
-          } finally {
-            b.ende()
-          }
+          await bis(observable, (stand) => stand.loaded)
+          await expectCreateReported(observable, () => connector.createItem({ type, createdBy: currentUserId, data: { title: "a" } }))
         })
       })
 
@@ -865,57 +891,167 @@ export function describeDataInterfaceContract(name: string, harness: ContractHar
           const created = await connector.createItem({ type, createdBy: currentUserId, data: { title: "alt" } })
           const liste = connector.observe({ type })
           const einzeln = connector.observeItem(created.id)
-          const titel = (item: Item | null | undefined) => (item?.data as { title?: string } | undefined)?.title
-          await bis(liste, () => titel(liste.current.find(({ id }) => id === created.id)) === "alt")
-          await bis(einzeln, () => titel(einzeln.current) === "alt")
-          const alteListe = liste.current
-          const altesItem = alteListe.find(({ id }) => id === created.id)!
-          const altesEinzel = einzeln.current!
-
-          // Vor dem Schreiben abonnieren: Die Aenderung MUSS gemeldet werden.
-          const bListe = beobachte(liste)
-          const bEinzeln = beobachte(einzeln)
-          try {
-            const seitListe = bListe.meldungen()
-            const seitEinzeln = bEinzeln.meldungen()
+          await expectUpdateReplaces(liste, einzeln, created.id, "alt", "neu", async () => {
             await connector.updateItem(created.id, { data: { title: "neu" } })
-            await bListe.bisGemeldet(() => titel(liste.current.find(({ id }) => id === created.id)) === "neu", seitListe)
-            await bEinzeln.bisGemeldet(() => titel(einzeln.current) === "neu", seitEinzeln)
-          } finally {
-            bListe.ende()
-            bEinzeln.ende()
-          }
-
-          expect(liste.current).not.toBe(alteListe)
-          expect(liste.current.find(({ id }) => id === created.id)).not.toBe(altesItem)
-          expect(einzeln.current).not.toBe(altesEinzel)
-          // Veroeffentlichte Werte sind unveraenderlich: die alten zeigen den alten Stand.
-          expect(titel(altesItem)).toBe("alt")
-          expect(titel(altesEinzel)).toBe("alt")
+          })
         })
       })
 
+      // Ein Observable, das ungeladen startet, MUSS den Abschluss des ersten
+      // Lesens melden — auch bei leerem Ergebnis. Ob es zu FRUEH „geladen“
+      // meldet, laesst sich ohne Kontrolle ueber den Lesezeitpunkt nicht von
+      // aussen pruefen; das gehoert in die connector-eigenen Tests.
+      const ladeMeldung = async (observable: Observable<unknown>) => {
+        if (observable.loaded !== false) return
+        // Sofort abonnieren; wird `loaded` wahr, MUSS eine Meldung es tragen.
+        const b = beobachte(observable, () => null)
+        // Zwischen Lesen und Abo schon geladen: dann ist keine Meldung mehr
+        // zu erwarten, der Fall laesst sich hier nicht pruefen.
+        if (observable.loaded !== false && b.meldungen() === 0) {
+          b.ende()
+          return
+        }
+        try {
+          await b.bisGemeldet((stand) => stand.loaded)
+        } finally {
+          b.ende()
+        }
+      }
+
       it("a pure loaded change is reported (where an observable starts unloaded)", async () => {
         await withConnector(async ({ connector }) => {
-          const observable = connector.observe({ type: unique("ct-loaded") })
-          if (observable.loaded !== false) return
-          // Sofort abonnieren; wird `loaded` wahr, MUSS eine Meldung kommen.
-          const b = beobachte(observable)
-          // Zwischen Lesen und Abo schon geladen: dann ist keine Meldung mehr
-          // zu erwarten, der Fall laesst sich hier nicht pruefen.
-          if (observable.loaded !== false) {
-            b.ende()
-            return
-          }
-          try {
-            const seit = b.meldungen()
-            await b.bisGemeldet(() => observable.loaded !== false, seit)
-            expect(b.meldungen()).toBeGreaterThan(seit)
-          } finally {
-            b.ende()
-          }
+          await ladeMeldung(connector.observe({ type: unique("ct-loaded") }))
+        })
+      })
+
+      it("observeRelatedItems: the end of the first read is reported, also when empty (where it starts unloaded)", async () => {
+        await withConnector(async ({ connector }) => {
+          if (!hasRelations(connector)) return
+          await ladeMeldung(connector.observeRelatedItems(unique("ct-related-loaded"), "commentOn", { direction: "to" }))
         })
       })
     })
   })
+}
+
+// ---------------------------------------------------------------------------
+// Meldungsnachweis fuer Regel 7 (Spec 02, Observable). Ausserhalb der Suite,
+// damit er sich auch gegen ein einzelnes (absichtlich falsches) Observable
+// pruefen laesst.
+
+type Beobachtbar<T> = { current: T; loaded?: boolean; subscribe(cb: () => void): () => void }
+type Stand<T, K> = { value: T; loaded: boolean; kopie: K }
+
+/**
+ * Beobachtet ein Observable VOR einer Aenderung und haelt in jedem Rueckruf
+ * den gemeldeten Stand fest: die Referenz (fuer Identitaetspruefungen) UND
+ * eine Kopie der gepruften Inhalte als Werte, gezogen im Rueckruf selbst.
+ * Gewartet wird auf eine Meldung, deren KOPIE die Bedingung erfuellt — was
+ * die Quelle nach der Meldung still aendert, zaehlt nicht. Sicher auch, wenn
+ * `subscribe` synchron zurueckruft.
+ */
+function beobachte<T, K>(observable: Beobachtbar<T>, kopiere: (value: T) => K) {
+  const staende: Array<Stand<T, K>> = []
+  const warten: Array<() => void> = []
+  let stop: (() => void) | undefined = undefined
+  stop = observable.subscribe(() => {
+    const value = observable.current
+    staende.push({ value, loaded: observable.loaded !== false, kopie: kopiere(value) })
+    for (const pruefe of [...warten]) pruefe()
+  })
+  return {
+    meldungen: () => staende.length,
+    /** Wartet auf eine Meldung NACH `seit` (Anzahl), deren gemeldeter Stand `bedingung` erfuellt. */
+    bisGemeldet: (bedingung: (stand: Stand<T, K>) => boolean, seit = 0) => new Promise<Stand<T, K>>((resolve) => {
+      const pruefe = () => {
+        const treffer = staende.slice(seit).find(bedingung)
+        if (!treffer) return
+        warten.splice(warten.indexOf(pruefe), 1)
+        resolve(treffer)
+      }
+      warten.push(pruefe)
+      pruefe()
+    }),
+    ende: () => {
+      stop?.()
+    },
+  }
+}
+
+/** Wartet auf einen Ausgangsstand: gilt er schon, sofort; sonst auf eine Meldung mit ihm. */
+async function bis<T, K = null>(observable: Beobachtbar<T>, bedingung: (stand: Stand<T, K>) => boolean, kopiere: (value: T) => K = () => null as K) {
+  const b = beobachte(observable, kopiere)
+  try {
+    const value = observable.current
+    if (bedingung({ value, loaded: observable.loaded !== false, kopie: kopiere(value) })) return
+    await b.bisGemeldet(bedingung)
+  } finally {
+    b.ende()
+  }
+}
+
+const titelVon = (item: Item | null | undefined) => (item?.data as { title?: string } | undefined)?.title
+type ListenKopie = Array<{ id: string; title: string | undefined }>
+/** Ids und Titel einer Liste als Werte, im Moment der Meldung. */
+const listenKopie = (items: Item[]): ListenKopie => items.map((item) => ({ id: item.id, title: titelVon(item) }))
+
+/**
+ * Regel 7, Anlegen: Abonniert VOR dem Schreiben; eine MELDUNG muss das
+ * angelegte Item tragen (gemessen an der im Rueckruf gezogenen Kopie), und
+ * die gemeldete Liste ist eine neue.
+ */
+export async function expectCreateReported(observable: Beobachtbar<Item[]>, create: () => Promise<Item>): Promise<void> {
+  const vorher = observable.current
+  const b = beobachte(observable, listenKopie)
+  try {
+    const seit = b.meldungen()
+    const created = await create()
+    const gemeldet = await b.bisGemeldet((stand) => stand.kopie.some(({ id }) => id === created.id), seit)
+    expect(gemeldet.value).not.toBe(vorher)
+    expect(observable.current).not.toBe(vorher)
+  } finally {
+    b.ende()
+  }
+}
+
+/**
+ * Regel 7, Aktualisieren: Eine MELDUNG der Liste und eine des Einzelitems
+ * muessen den neuen Titel tragen (Kopie im Rueckruf); Liste und Item sind
+ * neue Objekte; die alte Liste, das alte Item und der alte Einzelwert zeigen
+ * danach weiter den alten Titel (veroeffentlichte Werte sind unveraenderlich).
+ */
+export async function expectUpdateReplaces(
+  liste: Beobachtbar<Item[]>,
+  einzeln: Beobachtbar<Item | null>,
+  itemId: string,
+  alt: string,
+  neu: string,
+  update: () => Promise<void>,
+): Promise<void> {
+  const inListe = (kopie: ListenKopie) => kopie.find(({ id }) => id === itemId)?.title
+  await bis<Item[], ListenKopie>(liste, (stand) => inListe(stand.kopie) === alt, listenKopie)
+  await bis<Item | null, { title: string | undefined }>(einzeln, (stand) => stand.kopie.title === alt, (item) => ({ title: titelVon(item) }))
+  const alteListe = liste.current
+  const altesItem = alteListe.find(({ id }) => id === itemId)!
+  const altesEinzel = einzeln.current!
+
+  const bListe = beobachte(liste, listenKopie)
+  const bEinzeln = beobachte(einzeln, (item) => ({ title: titelVon(item) }))
+  try {
+    const seitListe = bListe.meldungen()
+    const seitEinzeln = bEinzeln.meldungen()
+    await update()
+    const neueListe = await bListe.bisGemeldet((stand) => inListe(stand.kopie) === neu, seitListe)
+    const neuesEinzel = await bEinzeln.bisGemeldet((stand) => stand.kopie.title === neu, seitEinzeln)
+    expect(neueListe.value).not.toBe(alteListe)
+    expect(neueListe.value.find(({ id }) => id === itemId)).not.toBe(altesItem)
+    expect(neuesEinzel.value).not.toBe(altesEinzel)
+  } finally {
+    bListe.ende()
+    bEinzeln.ende()
+  }
+
+  expect(titelVon(alteListe.find(({ id }) => id === itemId))).toBe(alt)
+  expect(titelVon(altesItem)).toBe(alt)
+  expect(titelVon(altesEinzel)).toBe(alt)
 }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo } from "react"
 import type { Item, RelatedItemsOptions } from "@real-life/data-interface"
-import { isWritable, hasRelations, hasUserLookup, isAuthenticatable, deriveContext } from "@real-life/data-interface"
+import { isWritable, hasRelations, hasUserLookup, isAuthenticatable, deriveContext, compareNewestFirst } from "@real-life/data-interface"
 import { useOptionalConnector, useConnector } from "./connector-context"
 import { useObservableSnapshot } from "./use-observable-snapshot"
 import { useRequestKey, useRequestState } from "./use-request-state"
@@ -120,7 +120,8 @@ export function useComments(itemId: string): UseCommentsResult {
     // First-level comments only (no replyTo)
     const firstLevel = commentItems
       .filter((c) => !(c.data as { replyTo?: string }).replyTo)
-      .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
+      // Oldest first on purpose: the exact reverse of the shared order.
+      .sort((a, b) => compareNewestFirst(b, a))
       .map((item) => ({
         item,
         authorName: item.createdBy,
@@ -260,7 +261,8 @@ export function useReplies(itemId: string, commentId: string): UseRepliesResult 
 
         const replyItems = allComments
           .filter((c: Item) => c.type === "comment" && (c.data as { replyTo?: string }).replyTo === commentId)
-          .sort((a: Item, b: Item) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
+          // Oldest first on purpose: the exact reverse of the shared order.
+          .sort((a: Item, b: Item) => compareNewestFirst(b, a))
 
         // Resolve authors
         const resolved: CommentWithAuthor[] = await Promise.all(
