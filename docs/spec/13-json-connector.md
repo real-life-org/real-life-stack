@@ -16,7 +16,7 @@ Der Connector implementiert den Kern aus [02-data-interface.md](02-data-interfac
 
 ## Konfiguration
 
-Die Konfiguration MUSS beim Anlegen des Connectors einmal gelesen, vollständig geprüft und in eigene, eingefrorene Werte kopiert werden; benutzt wird danach nur die Kopie. Was nicht stimmt, wird mit Feld, Wert und Grenze abgelehnt, statt später falsch zu wirken: jede Stelle der Quellenliste (auch eine unbesetzte), unbekannte Felder, Optionen und Quellen, die keine einfachen Objekte sind.
+Die Konfiguration MUSS beim Anlegen des Connectors einmal gelesen, vollständig geprüft und in eigene, eingefrorene Werte kopiert werden; benutzt wird danach nur die Kopie. Was nicht stimmt, wird mit Feld, Wert und Grenze abgelehnt, statt später falsch zu wirken: jede Stelle der Quellenliste (auch eine unbesetzte), unbekannte Felder, Optionen und Quellen, die keine einfachen Objekte sind. Die Konfiguration stammt von der App und wird auf Fehler geprüft, nicht gegen Absicht gehärtet; fremde Eingabe sind die Dokumente.
 
 | Feld | Erlaubt |
 |---|---|
@@ -76,7 +76,8 @@ Regeln:
 4. **Nachrücken.** Immer wenn sich ändert, was eine Quelle zeigt, MUSS der Connector die wartenden Dokumente in der Reihenfolge der Konfiguration erneut prüfen, so lange, bis keines mehr gelten kann. Ein wartendes Dokument gilt dabei, ohne dass seine Quelle neu abgefragt wird.
 5. Wer eine Id zeigt, ist Zustand des Connectors. Nach dem ersten Laden kann das Ergebnis einer Kollision darum von der Reihenfolge der Änderungen abhängen.
 6. Wartet das Dokument einer Quelle, meldet sie den Fehler `collision` mit der Id und der Quelle, die sie zeigt (`otherSource`). Schlägt danach ein Versuch dieser Quelle fehl, meldet sie dessen Fehler; das Dokument wartet weiter.
-7. Eine Antwort 304 bestätigt den Stand, dessen Validatoren die Anfrage gesendet hat. Zeigt die Quelle ihn noch, ist ein wartendes Dokument der Quelle veraltet und entfällt. Zeigt sie ihn nicht mehr, MUSS der Connector ohne Validatoren neu laden. Hat die Anfrage keine Validatoren gesendet, ist eine 304 ein Fehler und verwirft nichts.
+7. Jeder Abruf umgeht den HTTP-Cache des Browsers (`cache: "no-store"`); bedingt fragt der Connector nur mit seinen eigenen Validatoren.
+8. Eine Antwort 304 bestätigt den Stand, dessen Validatoren die Anfrage gesendet hat. Zeigt die Quelle ihn noch, ist ein wartendes Dokument der Quelle veraltet und entfällt. Zeigt sie ihn nicht mehr, MUSS der Connector ohne Validatoren neu laden. Hat die Anfrage keine Validatoren gesendet, ist eine 304 ein Fehler und verwirft nichts.
 
 ## Fehler
 
