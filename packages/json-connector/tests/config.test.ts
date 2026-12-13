@@ -89,3 +89,62 @@ describe("every field of the configuration is checked when the connector is made
     expect(connector).toBeInstanceOf(JsonConnector)
   })
 })
+
+describe("the configuration is read once and copied (issue #673)", () => {
+  it.each([
+    ["a missing place", () => [, { id: "b", url: "/b" }]],
+    ["a missing place after a valid source", () => [{ id: "a", url: URL_A }, ,]],
+    ["undefined at a place", () => [{ id: "a", url: URL_A }, undefined]],
+    ["null at a place", () => [null]],
+    ["Array(1)", () => Array(1)],
+  ])("refuses %s, naming the index", (_name, sources) => {
+    const list = sources() as unknown[]
+    const missing = Array.from({ length: list.length }, (_, i) => i).find((i) => list[i] === undefined || list[i] === null)!
+    expect(make({ sources: list })).toThrow(TypeError)
+    expect(make({ sources: list })).toThrow(`sources[${missing}]`)
+  })
+
+  it("refuses an array-like object instead of a list", () => {
+    expect(make({ sources: { length: 1, 0: { id: "a", url: URL_A } } })).toThrow(TypeError)
+  })
+
+  it.each([
+    ["options from a class", () => new (class { sources = [{ id: "a", url: URL_A }] })()],
+    ["options with an inherited field", () => Object.assign(Object.create({ timeoutMs: 1 }), { sources: [{ id: "a", url: URL_A }] })],
+    ["a source from a class", () => ({ sources: [new (class { id = "a"; url = URL_A })()] })],
+    ["a source with an inherited field", () => ({ sources: [Object.assign(Object.create({ intervalMs: 10_000 }), { id: "a", url: URL_A })] })],
+  ])("refuses %s: only plain objects, so no field comes from a prototype", (_name, options) => {
+    expect(() => new JsonConnector(options() as never)).toThrow(TypeError)
+  })
+
+  it("reads every field once: a getter that answers differently on the second read changes nothing", async () => {
+    let reads = 0
+    const source = {
+      id: "a",
+      get url() {
+        reads++
+        return reads === 1 ? URL_A : "/elsewhere.json"
+      },
+    }
+    const http = new FakeHttp()
+    http.serve(URL_A, json({ format: "rls-items/1", items: [] }))
+    connector = new JsonConnector({ sources: [source], fetch: http.fetch })
+    expect(reads).toBe(1)
+    await connector.init()
+    await connector.getItems()
+    expect(reads).toBe(1)
+    expect(http.requests.map((r) => r.url)).toEqual([URL_A])
+  })
+
+  it("a list changed after the connector was made changes nothing", async () => {
+    const http = new FakeHttp()
+    http.serve(URL_A, json({ format: "rls-items/1", items: [] }))
+    const sources: unknown[] = [{ id: "a", url: URL_A }]
+    connector = new JsonConnector({ sources: sources as never, fetch: http.fetch })
+    sources.length = 0
+    sources.push(undefined)
+    await connector.init()
+    await expect(connector.getItems()).resolves.toEqual([])
+    expect(http.requests.map((r) => r.url)).toEqual([URL_A])
+  })
+})

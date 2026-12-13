@@ -807,7 +807,7 @@ interface SourceConfig {
 }
 
 interface Config {
-  sources: SourceConfig[]
+  sources: readonly SourceConfig[]
   fetch: typeof fetch | undefined
   maxBytes: number
   timeoutMs: number
@@ -828,27 +828,44 @@ const SOURCE_FIELDS = new Set(["id", "url", "transform", "intervalMs", "timeoutM
  * would otherwise turn the interval off without a word.
  */
 function readOptions(options: unknown): Config {
-  if (typeof options !== "object" || options === null) throw new TypeError("JsonConnector options must be an object")
+  if (!isPlainObject(options)) throw new TypeError("JsonConnector options must be a plain object")
   const given = options as Record<string, unknown>
   for (const key of Object.keys(given)) {
     if (!OPTION_FIELDS.has(key)) throw new TypeError(`unknown option "${key}"; known: ${[...OPTION_FIELDS].join(", ")}`)
   }
   const fetchGiven = given.fetch
   if (fetchGiven !== undefined && typeof fetchGiven !== "function") throw new TypeError("fetch must be a function")
-  return {
+  return Object.freeze({
     sources: readSources(given.sources),
     fetch: fetchGiven as typeof fetch | undefined,
     maxBytes: integerIn(given.maxBytes, "maxBytes", 1, Number.MAX_SAFE_INTEGER) ?? DEFAULT_MAX_BYTES,
     timeoutMs: integerIn(given.timeoutMs, "timeoutMs", 1, MAX_TIMER_MS) ?? DEFAULT_TIMEOUT_MS,
-  }
+  })
 }
 
-function readSources(value: unknown): SourceConfig[] {
-  if (!Array.isArray(value) || value.length === 0) throw new TypeError("sources must be a non-empty list")
+/**
+ * Only plain objects: a field from a prototype (a class instance, an
+ * object made with Object.create) would pass the check of own fields and
+ * still be read. Lists are checked with Array.isArray.
+ */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false
+  const prototype: unknown = Object.getPrototypeOf(value)
+  return prototype === Object.prototype || prototype === null
+}
+
+function readSources(value: unknown): readonly SourceConfig[] {
+  if (!Array.isArray(value)) throw new TypeError("sources must be a list")
+  // Every place from 0 to length - 1, read once: map and forEach skip a missing place.
+  const length = value.length
+  if (length === 0) throw new TypeError("sources must not be empty")
   const ids = new Set<string>()
-  return value.map((source: unknown, index) => {
-    if (typeof source !== "object" || source === null) throw new TypeError(`sources[${index}] is not an object`)
-    const given = source as Record<string, unknown>
+  const read: SourceConfig[] = []
+  for (let index = 0; index < length; index++) {
+    const source: unknown = value[index]
+    if (source === undefined || source === null) throw new TypeError(`sources[${index}] is missing`)
+    if (!isPlainObject(source)) throw new TypeError(`sources[${index}] must be a plain object`)
+    const given = source
     const { id, url, transform, intervalMs, timeoutMs } = given
     if (typeof id !== "string" || id === "") throw new TypeError(`sources[${index}].id must be a non-empty string`)
     const name = `sources[${index}] ("${id}")`
@@ -861,14 +878,15 @@ function readSources(value: unknown): SourceConfig[] {
     if (transform !== undefined && typeof transform !== "function") throw new TypeError(`${name}.transform must be a function`)
     // Called on the object it came with, read once.
     const bound = transform === undefined ? undefined : (transform as (raw: unknown) => unknown).bind(source)
-    return {
+    read.push(Object.freeze({
       id,
       url,
       transform: bound,
       intervalMs: integerIn(intervalMs, `${name}.intervalMs`, MIN_INTERVAL_MS, MAX_TIMER_MS),
       timeoutMs: integerIn(timeoutMs, `${name}.timeoutMs`, 1, MAX_TIMER_MS),
-    }
-  })
+    }))
+  }
+  return Object.freeze(read)
 }
 
 /** An optional whole number within [min, max]; undefined when not given. */
