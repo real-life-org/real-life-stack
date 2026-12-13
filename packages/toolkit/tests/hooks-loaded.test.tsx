@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, Profiler, type ReactNode } from "react"
+import { act, createElement, Profiler, useLayoutEffect, type ReactNode } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { createObservable, itemContentHash, voteRecordInput, type AuthState, type Item, type ReactiveObservable, type RelationRecord, type User } from "@real-life/data-interface"
@@ -81,9 +81,10 @@ async function ruhe() {
 const letzter = () => log.at(-1)!
 
 type Probe = (props: { id: string }) => ReactNode
+/** Protokolliert COMMITS (`useLayoutEffect` laeuft je Commit), nicht Renderaufrufe. */
 const probe = (lese: (id: string) => { loading: boolean; n: number }): Probe => function Probe({ id }) {
   const stand = lese(id)
-  log.push({ id, ...stand })
+  useLayoutEffect(() => { log.push({ id, ...stand }) })
   return null
 }
 const Kommentare = probe((id) => { const r = useComments(id); return { loading: r.isLoading, n: r.data.length } })
@@ -162,7 +163,8 @@ describe.each([["useComments", Kommentare], ["useReactions", Reaktionen]] as Arr
 describe("useVoteUsers: Namen gehoeren zu ihrer Quelle", () => {
   function Abgeschaltet({ id, an }: { id: string; an: boolean }) {
     const r = useVoteUsers(id, an)
-    log.push({ id, loading: r.isLoading, n: r.data.length })
+    const eintrag = { id, loading: r.isLoading, n: r.data.length }
+    useLayoutEffect(() => { log.push(eintrag) })
     return null
   }
   it("abgeschaltet: sofort nicht ladend und leer", async () => {
@@ -189,7 +191,8 @@ describe("useItem: fehlendes `loaded` gilt als geladen", () => {
     }
     function Probe() {
       const r = useItem("x")
-      log.push({ id: "x", loading: r.isLoading, n: r.data ? 1 : 0 })
+      const eintrag = { id: "x", loading: r.isLoading, n: r.data ? 1 : 0 }
+      useLayoutEffect(() => { log.push(eintrag) })
       return null
     }
     await zeige(data, <Probe />)
@@ -336,7 +339,8 @@ describe("Stimmen mit der echten Relations-Fassade: keine Commits ohne Benachric
     const mock = await welt(true)
     function Schaltbar({ an }: { an: boolean }) {
       const r = useVoteUsers("s1", an)
-      log.push({ id: "s1", loading: r.isLoading, n: r.data.length })
+      const eintrag = { id: "s1", loading: r.isLoading, n: r.data.length }
+      useLayoutEffect(() => { log.push(eintrag) })
       return null
     }
     await zeige(mock, <Schaltbar an />)
@@ -363,7 +367,8 @@ describe("Optimistische Reaktion gehoert zu Connector und Item", () => {
   function Leiste({ id }: { id: string }) {
     const r = useReactions(id)
     reagiere = r.react
-    log.push({ id, loading: r.isLoading, n: r.data.length })
+    const eintrag = { id, loading: r.isLoading, n: r.data.length }
+    useLayoutEffect(() => { log.push(eintrag) })
     return null
   }
 
@@ -386,6 +391,174 @@ describe("Optimistische Reaktion gehoert zu Connector und Item", () => {
     log = []
     await zeige(ohneBeziehungen(), <Leiste id="a" />)
     await act(async () => { z.bestaetige() })
+    await ruhe()
+    expect(log.every((e) => e.n === 0)).toBe(true)
+  })
+})
+
+/**
+ * Drei getrennte Dinge bei Stimmen (Runde 3): erstes Lesen (noch nichts
+ * bekannt), eigene Stimme bekannt oder nicht, laufende Nachpruefung neuer
+ * Datensaetze. Bestaetigte Zahlen bleiben waehrend einer Nachpruefung
+ * sichtbar; gesperrt wird nur, solange die EIGENE Stimme unbekannt ist.
+ */
+describe("Stimmen: erstes Lesen, eigene Stimme, Nachpruefung", () => {
+  const AUSSAGE = item("s1", "statement", { text: "Wir pflanzen Obstbaeume." })
+  let HASH = ""
+  const stimme = (id: string, voter: string): RelationRecord => ({
+    id, predicate: "votesOn", from: `global:${voter}`, to: "item:s1",
+    fields: { value: "green", contentHash: HASH }, createdBy: voter, createdAt: "2026-12-01T10:00:00.000Z",
+  })
+  async function welt(start: (ich: string) => RelationRecord[]) {
+    HASH = (await itemContentHash(AUSSAGE))!
+    const mock = new MockConnector(
+      { items: [AUSSAGE], users: [{ id: "u1", displayName: "Ich" }, { id: "u2", displayName: "Timo" }], groups: [{ id: "g", name: "Garten", data: {} }], groupMembers: { g: ["u1", "u2"] }, groupItems: { g: [AUSSAGE.id] } } as never,
+      { allowFixtureAuthors: true },
+    )
+    mock.setCurrentGroup("g")
+    await mock.init()
+    const records = createObservable<RelationRecord[]>(start("u1"))
+    let halten = false
+    const offen: Array<() => void> = []
+    let namenHalten = false
+    const offeneNamen: Array<() => void> = []
+    const getUser = mock.getUser.bind(mock)
+    Object.assign(mock, {
+      observeRelationRecords: () => records,
+      verifyItemClaim: async () => "trusted",
+      verifyRecordClaim: () => (halten ? new Promise((resolve) => { offen.push(() => resolve("trusted")) }) : Promise.resolve("trusted")),
+      getUser: (id: string) => (namenHalten ? new Promise((resolve) => { offeneNamen.push(() => resolve(getUser(id))) }) : getUser(id)),
+    })
+    return {
+      mock, records,
+      halte: () => { halten = true },
+      gibFrei: async () => { halten = false; await act(async () => { while (offen.length) offen.shift()!() }) },
+      halteNamen: () => { namenHalten = true },
+    }
+  }
+  async function eingeschwungen() {
+    for (let i = 0; i < 8; i++) await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+  }
+  type StimmStand = { loading: boolean; total: number; eigeneOffen: boolean }
+  let stand: StimmStand[] = []
+  function StimmProbe() {
+    const r = useVotes("s1")
+    const eintrag = { loading: r.isLoading, total: r.data.total, eigeneOffen: r.myVotePending }
+    useLayoutEffect(() => { stand.push(eintrag) })
+    return null
+  }
+
+  it("eine fremde Stimme kommt dazu, ihre Pruefung steht aus: alte Zahlen bleiben, die eigene Stimme bleibt bekannt", async () => {
+    const w = await welt((ich) => [stimme("v-ich", ich)])
+    stand = []
+    await zeige(w.mock, <StimmProbe />)
+    await eingeschwungen()
+    expect(stand.at(-1)).toEqual({ loading: false, total: 1, eigeneOffen: false })
+
+    w.halte()
+    stand = []
+    await act(async () => { w.records.set([stimme("v-ich", "u1"), stimme("v-timo", "u2")]) })
+    await eingeschwungen()
+    expect(stand.length).toBeGreaterThan(0)
+    expect(stand.every((s) => !s.loading && s.total === 1 && !s.eigeneOffen)).toBe(true)
+
+    await w.gibFrei()
+    await eingeschwungen()
+    expect(stand.at(-1)).toEqual({ loading: false, total: 2, eigeneOffen: false })
+  })
+
+  it("die eigene Stimme kommt dazu und ist noch ungeprueft: eigene Stimme unbekannt, Zahlen bleiben", async () => {
+    const w = await welt(() => [stimme("v-timo", "u2")])
+    stand = []
+    await zeige(w.mock, <StimmProbe />)
+    await eingeschwungen()
+    expect(stand.at(-1)).toEqual({ loading: false, total: 1, eigeneOffen: false })
+
+    w.halte()
+    await act(async () => { w.records.set([stimme("v-timo", "u2"), stimme("v-ich", "u1")]) })
+    await eingeschwungen()
+    expect(stand.at(-1)).toEqual({ loading: false, total: 1, eigeneOffen: true })
+
+    await w.gibFrei()
+    await eingeschwungen()
+    expect(stand.at(-1)).toEqual({ loading: false, total: 2, eigeneOffen: false })
+  })
+
+  it("beim ersten Lesen ist noch nichts bekannt: laedt, und die eigene Stimme ist unbekannt", async () => {
+    const w = await welt((ich) => [stimme("v-ich", ich)])
+    w.halte()
+    stand = []
+    await zeige(w.mock, <StimmProbe />)
+    await eingeschwungen()
+    expect(stand.at(-1)).toEqual({ loading: true, total: 0, eigeneOffen: true })
+  })
+
+  type NamenStand = { loading: boolean; ids: string }
+  let namen: NamenStand[] = []
+  function NamenProbe() {
+    const r = useVoteUsers("s1")
+    const eintrag = { loading: r.isLoading, ids: r.data.map((u) => u.id).sort().join(",") }
+    useLayoutEffect(() => { namen.push(eintrag) })
+    return null
+  }
+
+  it("useVoteUsers laedt waehrend der ersten Verifikation (nicht leer und fertig)", async () => {
+    const w = await welt((ich) => [stimme("v-ich", ich)])
+    w.halte()
+    namen = []
+    await zeige(w.mock, <NamenProbe />)
+    await eingeschwungen()
+    expect(namen.every((n) => n.loading)).toBe(true)
+    await w.gibFrei()
+    await eingeschwungen()
+    expect(namen.at(-1)).toEqual({ loading: false, ids: "u1" })
+  })
+
+  it("useVoteUsers: eine zurueckgezogene Stimme verschwindet sofort, auch wenn die neue Namensaufloesung laeuft", async () => {
+    const w = await welt((ich) => [stimme("v-ich", ich), stimme("v-timo", "u2")])
+    namen = []
+    await zeige(w.mock, <NamenProbe />)
+    await eingeschwungen()
+    expect(namen.at(-1)).toEqual({ loading: false, ids: "u1,u2" })
+
+    w.halteNamen()
+    namen = []
+    await act(async () => { w.records.set([stimme("v-timo", "u2")]) })
+    await eingeschwungen()
+    expect(namen.length).toBeGreaterThan(0)
+    expect(namen.every((n) => !n.ids.split(",").includes("u1"))).toBe(true)
+  })
+})
+
+describe("Optimistische Reaktion: verzoegertes Fehlschlagen nach einem Wechsel", () => {
+  it("auf A reagieren, zu B wechseln, dann scheitert das Schreiben: B bleibt unberuehrt, A zeigt beim Zurueckkehren nichts", async () => {
+    let scheitere: (() => void) | null = null
+    const c = connector()
+    const data = {
+      ...c.data,
+      createItem: () => new Promise<Item>((_resolve, reject) => { scheitere = () => reject(new Error("Relay down")) }),
+      updateItem: async () => item("x", "reaction"), deleteItem: async () => {},
+    }
+    let reagiere: ((emoji: string) => Promise<void>) | null = null
+    function Leiste({ id }: { id: string }) {
+      const r = useReactions(id)
+      reagiere = r.react
+      const eintrag = { id, loading: r.isLoading, n: r.data.length }
+      useLayoutEffect(() => { log.push(eintrag) })
+      return null
+    }
+    await zeige(data, <Leiste id="a" />)
+    let ergebnis: Promise<void> | null = null
+    await act(async () => { ergebnis = reagiere!("👍") })
+    await ruhe()
+    expect(letzter()).toMatchObject({ id: "a", n: 1 })
+    log = []
+    await zeige(data, <Leiste id="b" />)
+    await act(async () => { scheitere!(); await ergebnis!.catch(() => {}) })
+    await ruhe()
+    expect(log.every((e) => e.id === "b" && e.n === 0)).toBe(true)
+    log = []
+    await zeige(data, <Leiste id="a" />)
     await ruhe()
     expect(log.every((e) => e.n === 0)).toBe(true)
   })
