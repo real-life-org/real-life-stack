@@ -3,6 +3,7 @@ import type { Item, RelatedItemsOptions } from "@real-life/data-interface"
 import { isWritable, hasRelations, hasUserLookup, isAuthenticatable, deriveContext } from "@real-life/data-interface"
 import { useOptionalConnector, useConnector } from "./connector-context"
 import { useObservableSnapshot } from "./use-observable-snapshot"
+import { useRequestKey, useRequestState } from "./use-request-state"
 import { standingMark, useCanVerifyItems, useItemStandings, type StandingMark } from "./use-item-standing"
 
 const NO_COMMENT_ITEMS: Item[] = []
@@ -236,11 +237,10 @@ export function useReplies(itemId: string, commentId: string): UseRepliesResult 
 
   // Die Antwort gehoert zu ihrer Anfrage: Wechselt Item, Kommentar oder
   // Connector, laedt schon der erste Commit neu und zeigt nichts Altes.
-  const quelle = useMemo(() => ({ connector, itemId, commentId }), [connector, itemId, commentId])
-  const [geladen, setGeladen] = useState<{ quelle: typeof quelle; replies: CommentWithAuthor[] } | null>(null)
-  const fertig = geladen?.quelle === quelle
-  const replies = fertig ? geladen.replies : NO_REPLIES
-  const isLoading = supportsRelations && !fertig
+  const anfrage = useRequestKey(connector, itemId, commentId)
+  const [geladen, setGeladen] = useRequestState<CommentWithAuthor[]>(anfrage)
+  const replies = geladen ?? NO_REPLIES
+  const isLoading = supportsRelations && geladen === undefined
 
   useEffect(() => {
     if (!hasRelations(connector)) return
@@ -279,15 +279,15 @@ export function useReplies(itemId: string, commentId: string): UseRepliesResult 
           })
         )
 
-        if (!cancelled) setGeladen({ quelle, replies: resolved })
+        if (!cancelled) setGeladen(anfrage, resolved)
       } catch {
-        if (!cancelled) setGeladen({ quelle, replies: NO_REPLIES })
+        if (!cancelled) setGeladen(anfrage, NO_REPLIES)
       }
     }
 
     load()
     return () => { cancelled = true }
-  }, [connector, quelle, itemId, commentId])
+  }, [connector, anfrage, itemId, commentId, setGeladen])
 
   // Same standing rule as useComments: mark unsigned/altered, hide invalid
   // replies without a claim.

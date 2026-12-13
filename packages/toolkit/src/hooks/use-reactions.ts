@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef } from "react"
 import type { Item, User } from "@real-life/data-interface"
 import { isWritable, hasRelations, hasUserLookup, isAuthenticatable, deriveContext } from "@real-life/data-interface"
 import { useConnector } from "./connector-context"
 import { useObservableSnapshot } from "./use-observable-snapshot"
+import { useRequestKey, useRequestState } from "./use-request-state"
 
 const NO_REACTION_ITEMS: Item[] = []
 const NO_ENTRIES: Array<{ user: ReactionUser; item: Item }> = []
@@ -89,9 +90,10 @@ export function useReactions(itemId: string): UseReactionsResult {
   // to exactly that item, so a final negative verdict on it withdraws it.
   // Der Eintrag gehoert zu seiner Anfrage (Connector und Item): Nach einem
   // Wechsel gilt er nirgends, auch das spaete Schreibergebnis nicht.
-  const anfrage = useMemo(() => ({ connector, itemId }), [connector, itemId])
-  const [rawPending, setPending] = useState<{ anfrage: typeof anfrage; emoji: string | null; writtenId?: string } | null>(null)
-  const pending = rawPending !== null && rawPending.anfrage === anfrage && canRelate ? rawPending : null
+  const anfrage = useRequestKey(connector, itemId)
+  const [bound, setBound] = useRequestState<{ emoji: string | null; writtenId?: string } | null>(anfrage)
+  const rawPending = bound ?? null
+  const pending = rawPending !== null && canRelate ? rawPending : null
 
   const myReactionItem = useMemo(
     () => (currentUserId ? reactionItems.find((r) => r.createdBy === currentUserId) : undefined),
@@ -107,8 +109,8 @@ export function useReactions(itemId: string): UseReactionsResult {
 
   useEffect(() => {
     if (!rawPending) return
-    if (!pending || (pending.emoji ?? undefined) === persistedMyReaction || writtenRejected) setPending(null)
-  }, [rawPending, pending, persistedMyReaction, writtenRejected])
+    if (!pending || (pending.emoji ?? undefined) === persistedMyReaction || writtenRejected) setBound(anfrage, null)
+  }, [anfrage, rawPending, pending, persistedMyReaction, writtenRejected, setBound])
 
   const reactions: AggregatedReaction[] = useMemo(() => {
     const byEmoji = new Map<string, string[]>()
@@ -148,7 +150,8 @@ export function useReactions(itemId: string): UseReactionsResult {
     const writableConnector = connector
     const requestId = ++latestRef.current
     const isSameEmoji = myReaction === emoji
-    setPending({ anfrage, emoji: isSameEmoji ? null : emoji })
+    const fuer = anfrage
+    setBound(fuer, { emoji: isSameEmoji ? null : emoji })
 
     try {
       const existingReactions = await writableConnector.getRelatedItems(itemId, "reactsTo", { direction: "to" })
@@ -158,7 +161,7 @@ export function useReactions(itemId: string): UseReactionsResult {
       if (userId === undefined && isAuthenticatable(connector)) {
         userId = (await connector.getCurrentUser())?.id
         if (userId === undefined) {
-          if (latestRef.current === requestId) setPending((current) => (current?.anfrage === anfrage ? null : current))
+          if (latestRef.current === requestId) setBound(fuer, null)
           return
         }
       }
@@ -180,13 +183,13 @@ export function useReactions(itemId: string): UseReactionsResult {
           relations: [{ predicate: "reactsTo", target: `item:${itemId}` }],
         })
         if (latestRef.current === requestId) {
-          setPending((current) => (current && current.anfrage === anfrage && current.emoji === emoji ? { ...current, writtenId: written.id } : current))
+          setBound(fuer, (current) => (current && current.emoji === emoji ? { ...current, writtenId: written.id } : current ?? null))
         }
       }
     } catch {
-      if (latestRef.current === requestId) setPending((current) => (current?.anfrage === anfrage ? null : current))
+      if (latestRef.current === requestId) setBound(fuer, null)
     }
-  }, [connector, itemId, anfrage, myReaction, currentUserId])
+  }, [connector, itemId, anfrage, myReaction, currentUserId, setBound])
 
   const react = useCallback((emoji: string) => {
     const next = chainRef.current.then(() => performReact(emoji))
@@ -240,11 +243,10 @@ export function useReactionUsers(itemId: string, emojiFilter?: string): UseReact
   // Die Antwort gehoert zu ihrer Anfrage: Wechselt Item, Filter oder
   // Connector, laedt schon der erste Commit neu und zeigt nichts Altes.
   type Entry = { user: ReactionUser; item: Item }
-  const quelle = useMemo(() => ({ connector, itemId, emojiFilter }), [connector, itemId, emojiFilter])
-  const [geladen, setGeladen] = useState<{ quelle: typeof quelle; entries: Entry[] } | null>(null)
-  const fertig = geladen?.quelle === quelle
-  const entries = fertig ? geladen.entries : NO_ENTRIES
-  const isLoading = canRelate && !fertig
+  const anfrage = useRequestKey(connector, itemId, emojiFilter)
+  const [geladen, setGeladen] = useRequestState<Entry[]>(anfrage)
+  const entries = geladen ?? NO_ENTRIES
+  const isLoading = canRelate && geladen === undefined
 
   useEffect(() => {
     if (!hasRelations(connector)) return
@@ -296,15 +298,15 @@ export function useReactionUsers(itemId: string, emojiFilter?: string): UseReact
           })
         )
 
-        if (!cancelled) setGeladen({ quelle, entries: resolvedUsers })
+        if (!cancelled) setGeladen(anfrage, resolvedUsers)
       } catch {
-        if (!cancelled) setGeladen({ quelle, entries: NO_ENTRIES })
+        if (!cancelled) setGeladen(anfrage, NO_ENTRIES)
       }
     }
 
     load()
     return () => { cancelled = true }
-  }, [connector, quelle, canAuth, itemId, emojiFilter])
+  }, [connector, anfrage, canAuth, itemId, emojiFilter, setGeladen])
 
   // Same rule as useReactions: only counting reactions, unsigned ones marked.
   const loadedItems = useMemo(() => entries.map((entry) => entry.item), [entries])
