@@ -42,7 +42,7 @@ afterEach(async () => {
 })
 
 describe("several sources form one space", () => {
-  it("in the order of the configuration, whatever order the answers come in", async () => {
+  it("one space, the same order whatever order the answers come in", async () => {
     const c = connect([{ id: "a" }, { id: "b" }])
     await c.init()
     http.reply(url("b"), json(doc(["b1", "b2"])))
@@ -154,7 +154,7 @@ describe("collisions", () => {
       await c.dispose()
     }
     expect(pictures[0]).toEqual(pictures[1])
-    expect(pictures[0].items).toEqual(["a:x", "a:a1"])
+    expect(pictures[0].items).toEqual(["a:a1", "a:x"])
     expect(pictures[0].status[1]).toMatchObject({ id: "b", state: "failed", error: { kind: "collision", itemId: "x", otherSource: "a" } })
   })
 
@@ -196,7 +196,7 @@ describe("collisions", () => {
     http.reply(url("b"), json(doc(["b1", "x"])))
     await done
     await settle()
-    expect(picture(c).items).toEqual(["a:x", "b:b1"])
+    expect(picture(c).items).toEqual(["b:b1", "a:x"])
     expect(await c.getItem("b1")).toBe(b1)
     expect(c.observeSourceStatus().current[1]).toMatchObject({ state: "stale", error: { kind: "collision", itemId: "x", otherSource: "a" } })
   })
@@ -250,7 +250,7 @@ describe("collisions", () => {
     http.reply(url("b"), json(doc(["b3"])))
     await done
     await settle()
-    expect(picture(c).items).toEqual(["a:a2", "a:y", "b:b3"])
+    expect(picture(c).items).toEqual(["a:a2", "b:b3", "a:y"])
     expect(c.observeSourceStatus().current[1].state).toBe("ok")
   })
 
@@ -288,13 +288,13 @@ describe("collisions", () => {
       await c.init()
       for (const id of order) http.reply(url(id), json(doc(documents[id])))
       await settle()
-      expect(picture(c).items, order.join("")).toEqual(["p:a", "b:x", "b:b"])
+      expect(picture(c).items, order.join("")).toEqual(["p:a", "b:b", "b:x"])
       expect(picture(c).status.map((st) => st.state), order.join("")).toEqual(["ok", "failed", "ok"])
       const done = c.refresh("p")
       http.reply(url("p"), json(doc([])))
       await done
       await settle()
-      expect(picture(c).items, order.join("")).toEqual(["b:x", "b:b"])
+      expect(picture(c).items, order.join("")).toEqual(["b:b", "b:x"])
       await c.dispose()
     }
   })

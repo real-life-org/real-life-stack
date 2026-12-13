@@ -75,9 +75,15 @@ export class Model {
     source.failedLast = true
   }
 
-  /** Items as `<source>:<id>`, in configuration and document order. */
+  /**
+   * Items as `<source>:<id>`, in the shared order of data-interface. All
+   * documents of the model carry the same createdAt, so that order is the
+   * tie-break: id in code-point order, ascending.
+   */
   items(): string[] {
-    return this.#sources.flatMap((s) => (s.shown?.ids ?? []).map((id) => `${s.id}:${id}`))
+    const shown = this.#sources.flatMap((s) => (s.shown?.ids ?? []).map((id) => ({ source: s.id, id })))
+    shown.sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0))
+    return shown.map(({ source, id }) => `${source}:${id}`)
   }
 
   states(): State[] {

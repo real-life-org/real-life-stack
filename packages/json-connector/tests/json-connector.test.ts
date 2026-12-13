@@ -126,7 +126,8 @@ describe("loading one source", () => {
     connect()
     await connector.init()
     const items = await connector.getItems()
-    expect(items.map((i) => i.type)).toEqual(["task", "https://example.org/Foreign"])
+    // Same createdAt: ordered by id, f before t.
+    expect(items.map((i) => i.type)).toEqual(["https://example.org/Foreign", "task"])
   })
 })
 
@@ -178,20 +179,21 @@ describe("reading", () => {
   const ids = async (filter: Parameters<JsonConnector["getItems"]>[0]) => (await connector.getItems(filter)).map((i) => i.id)
 
   it.each([
-    [{}, ["t1", "t2", "e1", "p1"]],
-    [{ type: "task" }, ["t1", "t2", "p1"]],
+    // All items share one createdAt: the shared order breaks the tie by id.
+    [{}, ["e1", "p1", "t1", "t2"]],
+    [{ type: "task" }, ["p1", "t1", "t2"]],
     [{ type: ["event", "project"] }, ["e1", "p1"]],
     [{ hasField: ["status"] }, ["t1"]],
     [{ hasTag: ["garden"] }, ["t1"]],
     [{ hasSchema: ["https://real-life-stack.org/vocab/event/v1"] }, ["e1"]],
     [{ createdBy: "bob" }, ["t2"]],
     [{ bbox: [9, 48, 10, 49] as [number, number, number, number] }, ["t1"]],
-    [{ source: "a" }, ["t1", "t2", "e1", "p1"]],
+    [{ source: "a" }, ["e1", "p1", "t1", "t2"]],
     [{ source: "other" }, []],
-    [{ limit: 2 }, ["t1", "t2"]],
-    [{ offset: 1, limit: 2 }, ["t2", "e1"]],
-    [{ type: "task", offset: 1 }, ["t2", "p1"]],
-    [{ group: "anything" }, ["t1", "t2", "e1", "p1"]],
+    [{ limit: 2 }, ["e1", "p1"]],
+    [{ offset: 1, limit: 2 }, ["p1", "t1"]],
+    [{ type: "task", offset: 1 }, ["t1", "t2"]],
+    [{ group: "anything" }, ["e1", "p1", "t1", "t2"]],
   ])("getItems and observe agree for %j", async (filter, expected) => {
     expect(await ids(filter)).toEqual(expected)
     expect(connector.observe(filter).current.map((i) => i.id)).toEqual(expected)
@@ -214,12 +216,12 @@ describe("reading", () => {
 })
 
 describe("order (spec reaktivitaet: filter, sort, slice)", () => {
-  it("lists the newest createdAt first, compares instants across offsets, keeps configuration and document order on ties, and slices after sorting", async () => {
+  it("lists the newest createdAt first, compares instants across offsets, breaks ties by id (not by document or configuration order), and slices after sorting", async () => {
     http.serve(URL_A, json(doc([
       item("old", { createdAt: "2026-11-01T00:00:00Z" }),
-      item("tie-1", { createdAt: "2026-11-10T00:00:00Z" }),
-      item("east", { createdAt: "2026-11-19T10:00:00+02:00" }),
       item("tie-2", { createdAt: "2026-11-10T00:00:00.000Z" }),
+      item("east", { createdAt: "2026-11-19T10:00:00+02:00" }),
+      item("tie-1", { createdAt: "2026-11-10T00:00:00Z" }),
       item("utc", { createdAt: "2026-11-19T09:00:00Z" }),
     ])))
     http.serve("/data/b.json", json(doc([item("tie-b", { createdAt: "2026-11-10T00:00:00+00:00" })])))

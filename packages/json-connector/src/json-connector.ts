@@ -4,6 +4,7 @@ import {
   findRelatedItems,
   matchesFilter,
   shallowEqual,
+  sortNewestFirst,
   type DataInterface,
   type Item,
   type ItemFilter,
@@ -15,7 +16,7 @@ import {
   type UserLookup,
 } from "@real-life/data-interface"
 import type { JsonSource, SourceError, SourceStatus } from "./document.js"
-import { compareInstants, dateTimeInstant, validateDocument, type CheckedDocument, type Instant } from "./validate.js"
+import { validateDocument, type CheckedDocument } from "./validate.js"
 
 export interface JsonConnectorOptions {
   /** The documents to read; their items form one space, in this order. */
@@ -30,8 +31,6 @@ export interface JsonConnectorOptions {
 
 const DEFAULT_MAX_BYTES = 5 * 1024 * 1024
 const DEFAULT_TIMEOUT_MS = 15_000
-/** Never used for a checked item (its createdAt passed the check); keeps the types total. */
-const EPOCH: Instant = { seconds: 0, fraction: "" }
 
 /** A checked document as it came, before its items are frozen. */
 interface Checked {
@@ -123,8 +122,6 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
   readonly #live = new Set<LiveQuery>()
   /** Active observables by query, so the same query gets the same reference (reaktivitaet.md). */
   readonly #shared = new Map<string, Set<Observable<unknown>>>()
-  /** createdAt of every shown item as an instant, for the order of lists. */
-  readonly #instants = new WeakMap<Item, Instant>()
   #flushScheduled = false
   /** Active views changed by a publication and not yet told. */
   readonly #pending = new Set<LiveQuery>()
@@ -487,10 +484,7 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
         const same = other.p.keys.get(item.id) === key ? other.items.get(item.id) : undefined
         if (same) return same
       }
-      const frozen = deepFreeze(canonicalItem({ ...item, _source: source.id }))
-      // The check accepted createdAt, so it has an instant.
-      this.#instants.set(frozen, dateTimeInstant(frozen.createdAt) ?? EPOCH)
-      return frozen
+      return deepFreeze(canonicalItem({ ...item, _source: source.id }))
     })
     const users = document.checked.users.map((user) => {
       const key = document.userKeys.get(user.id)
@@ -655,10 +649,9 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
       }
       for (const user of source.shown.users) if (!users.has(user.id)) users.set(user.id, user)
     }
-    // Newest createdAt first (reaktivitaet.md, Filter → Sort → Slice); the
-    // sort is stable, so ties keep configuration and document order.
-    const instant = (item: Item) => this.#instants.get(item) ?? EPOCH
-    this.#items = items.sort((a, b) => compareInstants(instant(b), instant(a)))
+    // The shared order of data-interface (reaktivitaet.md, Filter → Sort →
+    // Slice): newest createdAt first, ties by id in code-point order.
+    this.#items = sortNewestFirst(items)
     this.#byId = byId
     this.#users = users
   }

@@ -56,7 +56,7 @@ describe("observers that unsubscribe are released (changing map boxes)", () => {
     expect(probeEvaluations()).toBe(before)
     expect(seen).toEqual([2])
 
-    expect(box.current.map((i) => i.id)).toEqual(["one", "two", "three"])
+    expect(box.current.map((i) => i.id)).toEqual(["one", "three", "two"])
     box.subscribe((value) => seen.push(value.length))
     done = connector.refresh()
     http.reply(URL_A, json(doc(["four"])))

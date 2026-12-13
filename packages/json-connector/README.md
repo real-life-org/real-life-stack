@@ -30,7 +30,7 @@ await connector.refresh("rooms")              // load one source again (or all w
 
 Without `init()` nothing loads: getters called before it wait until `init()` has run and the first picture stands, or until `dispose()`; no data observable (`observe`, `observeItem`, `observeRelatedItems`) is `loaded`, while `observeSourceStatus()` is loaded from the start; and `refresh()` rejects with an error that asks for `init()` first.
 
-All sources form one space. Lists from `getItems` and `observe` are ordered by `createdAt`, newest first, before `limit` and `offset` apply; on equal times the order of the configuration and of the document holds. Every item carries the id of its source in `_source`, and the filter `{ source: "rooms" }` selects it. While someone subscribes, the same query returns the same observable, whatever the order of its fields. Related items come from `findRelatedItems` of `@real-life/data-interface`, like in the other connectors.
+All sources form one space. Lists, related items included, follow the shared order of `@real-life/data-interface` before `limit` and `offset` apply: newest `createdAt` first, ties by id in code-point order. `createdAt` and `updatedAt` must be RFC 3339 date-times with a zone and without second 60 (`instantOf`); otherwise the document is rejected. Every item carries the id of its source in `_source`, and the filter `{ source: "rooms" }` selects it. While someone subscribes, the same query returns the same observable, whatever the order of its fields.
 
 When two sources bring the same id (spec 13):
 

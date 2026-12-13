@@ -1,4 +1,4 @@
-import { VOCAB_BASE, type Item, type User } from "@real-life/data-interface"
+import { VOCAB_BASE, instantOf, type Item, type User } from "@real-life/data-interface"
 import { RLS_ITEMS_FORMAT, type SourceError } from "./document.js"
 
 /** A checked document: own copies, items without `_source`. */
@@ -256,57 +256,11 @@ function isUri(value: Json | undefined): boolean {
   return typeof value === "string" && URI_PATTERN.test(value)
 }
 
-const DATE_TIME_PATTERN = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/
-
+/**
+ * An RFC 3339 `date-time` in the shared profile of data-interface
+ * (`instantOf`): with a zone, without second 60. The one parser for
+ * createdAt and updatedAt; ordering uses the same one.
+ */
 function isDateTime(value: Json | undefined): boolean {
-  return dateTimeInstant(value) !== null
-}
-
-/**
- * A point in time without loss: whole seconds since 1970 and the digits
- * of the fraction of a second, without trailing zeros.
- */
-export interface Instant {
-  seconds: number
-  fraction: string
-}
-
-/** Orders two instants: negative when `a` is earlier. */
-export function compareInstants(a: Instant, b: Instant): number {
-  if (a.seconds !== b.seconds) return a.seconds - b.seconds
-  const length = Math.max(a.fraction.length, b.fraction.length)
-  const left = a.fraction.padEnd(length, "0")
-  const right = b.fraction.padEnd(length, "0")
-  return left < right ? -1 : left > right ? 1 : 0
-}
-
-/**
- * An RFC 3339 `date-time` (the `format` of the base/v1 schema) as an
- * instant, or null when the value is not one. Checked and computed field
- * by field: no rule here relies on a date parser normalising for it, and
- * the fraction of a second keeps all its digits. A leap second counts as
- * the next second.
- */
-export function dateTimeInstant(value: unknown): Instant | null {
-  if (typeof value !== "string") return null
-  const match = DATE_TIME_PATTERN.exec(value)
-  if (!match) return null
-  const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number)
-  if (month < 1 || month > 12) return null
-  if (day < 1 || day > daysInMonth(year, month)) return null
-  if (hour > 23 || minute > 59 || second > 60) return null
-  const sign = match[8] === "-" ? -1 : 1
-  const offsetHours = match[9] === undefined ? 0 : Number(match[9])
-  const offsetMinutes = match[10] === undefined ? 0 : Number(match[10])
-  if (offsetHours > 23 || offsetMinutes > 59) return null
-  const local = new Date(0)
-  local.setUTCFullYear(year, month - 1, day)
-  local.setUTCHours(hour, minute, second, 0)
-  const seconds = local.getTime() / 1000 - sign * (offsetHours * 60 + offsetMinutes) * 60
-  return { seconds, fraction: (match[7] ?? "").replace(/0+$/, "") }
-}
-
-function daysInMonth(year: number, month: number): number {
-  if (month === 2) return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 29 : 28
-  return [4, 6, 9, 11].includes(month) ? 30 : 31
+  return instantOf(value) !== null
 }

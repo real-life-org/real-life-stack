@@ -150,13 +150,14 @@ describe("items: date-time", () => {
     "2026-11-19T10:15:00+01:00",
     "2026-11-19t10:15:00z",
     "2024-02-29T00:00:00Z",
-    "2026-12-31T23:59:60Z",
   ])("accepts %s", (createdAt) => {
     expect(accepts(doc([item({ createdAt })])).items[0].createdAt).toBe(createdAt)
   })
 
   it.each([
     "2026-11-19",
+    "2016-12-31T23:59:60Z",
+    "2026-12-31T23:59:60.5+01:00",
     "Thu, 19 Nov 2026 00:00:00 GMT",
     "2026-11-19 00:00:00Z",
     "2026-13-01T00:00:00Z",
