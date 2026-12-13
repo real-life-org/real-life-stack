@@ -339,6 +339,27 @@ describe("„Nur meine Aufgaben“ folgt dem Auth-Zustand", () => {
   })
 })
 
+describe("„Nur meine Aufgaben“ hoert auf den Auth-Zustand selbst", () => {
+  it("bleibt der Nutzer null und wechselt nur der Zustand von loading auf unauthenticated, ruht der Filter", async () => {
+    await zeige("/network/kanban", connector)
+    await oeffneFilter()
+    const schalter = [...body().querySelectorAll<HTMLElement>("button")].find((el) => el.textContent?.trim() === "Nur meine Aufgaben")
+    await klick(schalter!)
+    const auth = (connector as unknown as { authState: { set(v: unknown): void } }).authState
+    const nutzer = (connector as unknown as { currentUserObs: { set(v: unknown): void } }).currentUserObs
+
+    await act(async () => { nutzer.set(null); auth.set({ status: "loading" }) })
+    await settle()
+    expect(karte(ZWEITE.id)).toBeNull()
+
+    // Nur der Auth-Zustand aendert sich; `currentUser` bleibt null. Ohne Abo
+    // auf `getAuthState()` bliebe der Filter wirksam und die Karte weg.
+    await act(async () => { auth.set({ status: "unauthenticated" }) })
+    await settle()
+    expect(karte(ZWEITE.id)).not.toBeNull()
+  })
+})
+
 describe("„Nur meine Aufgaben“ ruht ohne Nutzer", () => {
   it("faellt der Nutzer weg, wirkt der Filter nicht mehr; kommt er zurueck, gilt er wieder", async () => {
     await zeige("/network/kanban", connector)

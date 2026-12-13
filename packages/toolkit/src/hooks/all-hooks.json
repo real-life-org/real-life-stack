@@ -729,7 +729,7 @@
             "docs/spec/01-app-composition.md"
           ],
           "source": "packages/toolkit/src/components/host/create-host.tsx",
-          "line": 305
+          "line": 317
         },
         {
           "name": "useOptionalCreate",
@@ -744,7 +744,7 @@
             "docs/spec/01-app-composition.md"
           ],
           "source": "packages/toolkit/src/components/host/create-host.tsx",
-          "line": 322
+          "line": 334
         },
         {
           "name": "useModuleHost",
@@ -759,7 +759,7 @@
             "docs/spec/01-app-composition.md"
           ],
           "source": "packages/toolkit/src/components/host/module-host.tsx",
-          "line": 116
+          "line": 125
         },
         {
           "name": "useModulePanel",
