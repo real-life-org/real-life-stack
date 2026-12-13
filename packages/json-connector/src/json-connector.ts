@@ -316,15 +316,30 @@ export class JsonConnector implements DataInterface, RelationCapable, UserLookup
     }, source.intervalMs)
   }
 
+  /**
+   * Listens for the page becoming visible. A page that cannot be watched
+   * (a document without working events) does not stop init(): the
+   * interval then simply runs on.
+   */
   #watchVisibility(): void {
     if (typeof document === "undefined" || !this.#sources.some((s) => s.intervalMs !== undefined)) return
     const page = document
     const onChange = () => {
-      if (this.#disposed || page.visibilityState !== "visible") return
+      if (this.#disposed || pageHidden()) return
       for (const source of this.#sources) if (source.intervalMs !== undefined) void this.#load(source)
     }
-    page.addEventListener("visibilitychange", onChange)
-    this.#stopWatchingVisibility = () => page.removeEventListener("visibilitychange", onChange)
+    try {
+      page.addEventListener("visibilitychange", onChange)
+    } catch {
+      return
+    }
+    this.#stopWatchingVisibility = () => {
+      try {
+        page.removeEventListener("visibilitychange", onChange)
+      } catch {
+        // Nothing to release then.
+      }
+    }
   }
 
   /** One request, ended by its answer, the timeout or dispose. Never rejects. */
@@ -912,8 +927,13 @@ function copyFilter(filter: ItemFilter | undefined): ItemFilter {
 
 // --- HTTP ---
 
+/** True only when the page says it is hidden; a page that cannot tell counts as visible. */
 function pageHidden(): boolean {
-  return typeof document !== "undefined" && document.visibilityState === "hidden"
+  try {
+    return typeof document !== "undefined" && document.visibilityState === "hidden"
+  } catch {
+    return false
+  }
 }
 
 function conditionalHeaders(validators: Validators | undefined): Record<string, string> {

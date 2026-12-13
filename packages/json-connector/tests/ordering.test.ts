@@ -771,6 +771,45 @@ describe("what a subscriber saw belongs to its subscription (review #664, round 
   })
 })
 
+describe("init() never leaves a waiting getter without an end (issue #673)", () => {
+  it("a fetch that throws at once: the getter ends, the source failed", async () => {
+    const c = connect({ fetch: () => { throw new TypeError("no transport") } })
+    const items = c.getItems()
+    await c.init()
+    await expect(items).resolves.toEqual([])
+    expect(c.observeSourceStatus().current[0]).toMatchObject({ state: "failed", error: { kind: "network" } })
+  })
+
+  it("a page whose addEventListener throws: init resolves and the first picture comes", async () => {
+    const page = Object.assign(new EventTarget(), { visibilityState: "visible" as DocumentVisibilityState })
+    page.addEventListener = () => { throw new Error("no events here") }
+    vi.stubGlobal("document", page)
+    const c = connect({ sources: [{ id: "a", url: URL_A, intervalMs: 10_000 }] })
+    const items = c.getItems()
+    await expect(c.init()).resolves.toBeUndefined()
+    http.reply(URL_A, json(doc(item("one"))))
+    expect((await items).map((i) => i.id)).toEqual(["one"])
+    // Without the listener the interval still runs.
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(http.requests).toHaveLength(2)
+  })
+
+  it("a page whose visibilityState throws counts as visible: the interval keeps asking", async () => {
+    const page = new EventTarget()
+    Object.defineProperty(page, "visibilityState", { get() { throw new Error("no visibility") } })
+    vi.stubGlobal("document", page)
+    const c = connect({ sources: [{ id: "a", url: URL_A, intervalMs: 10_000 }] })
+    const items = c.getItems()
+    await c.init()
+    http.reply(URL_A, json(doc(item("one"))))
+    await items
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(http.requests).toHaveLength(2)
+    page.dispatchEvent(new Event("visibilitychange"))
+    await c.dispose()
+  })
+})
+
 describe("interval and timeout", () => {
   it("without intervalMs a source loads once and then only on refresh()", async () => {
     const c = connect()
