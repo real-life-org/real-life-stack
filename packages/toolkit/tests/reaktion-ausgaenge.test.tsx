@@ -56,7 +56,9 @@ function erwartet(fall: Fall) {
   let fehler: Partial<ReactionFailure> | null
   if (stoppedBy === null && failedDeletes.length === 0 && anlegen === "ok") fehler = null
   else if (!geschrieben && stoppedBy === "identity") fehler = null
-  else if (!geschrieben && stoppedBy === "read") fehler = { readFailed: true, deleted: [], failedDeletes: [], skippedDeletes: [], writeFailed: false, stoppedBy: null }
+  // Die Pruefung vor dem ersten Schreiben warf: nichts geaendert, die schon
+  // bekannten faelligen Eintraege stehen in skippedDeletes (#677).
+  else if (!geschrieben && stoppedBy === "read") fehler = { readFailed: true, deleted: [], failedDeletes: [], skippedDeletes, writeFailed: false, stoppedBy: "read" }
   else fehler = { readFailed: false, deleted, failedDeletes, skippedDeletes, writeFailed: anlegen !== "ok", stoppedBy }
   return { fehler, causes, geloescht: deleted, anlegenAufgerufen: anlegen !== "skipped" }
 }
