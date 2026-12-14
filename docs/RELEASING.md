@@ -122,6 +122,24 @@ Datenverlust — aber „kein Teil-Publish" gilt nur **pro Paket**:
 > Diese Schleife gilt für **jedes künftig neu angelegte Paket**, nicht nur für den
 > Erstaufbau. Deshalb liegt das Bootstrap-Skript im Repo.
 
+### Neues Paket: `bootstrap-sha` mitziehen
+
+Ein Paket ohne Release-Tag lässt release-please bis zur `bootstrap-sha` in
+`release-please-config.json` zurückgehen. Leere Commits (ohne Dateien, etwa
+nachgetragene Changelog-Einträge) ordnet release-please **jedem** Paket zu.
+Liegt die `bootstrap-sha` vor solchen Commits, landen sie im ersten Changelog
+des neuen Pakets.
+
+Darum im PR, der ein Paket in Config und Manifest einträgt, die `bootstrap-sha`
+auf den **ältesten** Commit setzen, an dem eines der übrigen Pakete zuletzt
+released wurde (`git rev-list -n1 <komponente>-v<version>` für jeden Eintrag im
+Manifest, davon der älteste). Nicht später: dort bricht release-please die Suche
+ab, und Pakete mit älterem Release verlören Commits aus ihrem Changelog.
+
+Der Manifest-Eintrag gilt als zuletzt veröffentlichte Version. Steht dort
+`0.1.0`, schlägt release-please für den ersten Release `0.1.1` vor; der
+Vergleichslink auf `…-v0.1.0` zeigt dann auf einen Tag, den es nicht gibt.
+
 ---
 
 ## Die App

@@ -48,5 +48,5 @@
   "plugins": [
     "node-workspace"
   ],
-  "bootstrap-sha": "b30cf1ec318f844b97202031744cce2be9fe201e"
+  "bootstrap-sha": "5eb861c525172bcf47ce9a49d3c36125f8f5bfc3"
 }
