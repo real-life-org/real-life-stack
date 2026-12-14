@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.3.5](https://github.com/real-life-org/real-life-stack/compare/supabase-connector-v0.3.4...supabase-connector-v0.3.5) (2026-12-14)
+
+
+### Bug Fixes
+
+* observable current stays stable between changes ([#670](https://github.com/real-life-org/real-life-stack/issues/670)) ([c34c2d0](https://github.com/real-life-org/real-life-stack/commit/c34c2d0b920d077dac47e490391f6d88b1560af6))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * @real-life/data-interface bumped to 0.4.2
+
 ## [0.3.4](https://github.com/real-life-org/real-life-stack/compare/supabase-connector-v0.3.3...supabase-connector-v0.3.4) (2026-11-22)
 
 

@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.5.4](https://github.com/real-life-org/real-life-stack/compare/app-v0.5.3...app-v0.5.4) (2026-12-14)
+
+
+### Bug Fixes
+
+* **toolkit:** calendar and kanban offer no writes without the capability ([#663](https://github.com/real-life-org/real-life-stack/issues/663)) ([c6b1cce](https://github.com/real-life-org/real-life-stack/commit/c6b1cce804f2eb05c93e218e59e97507e9ddab48))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * @real-life/data-interface bumped to 0.4.2
+    * @real-life/local-connector bumped to 0.3.4
+    * @real-life/mock-connector bumped to 0.2.6
+    * @real-life/supabase-connector bumped to 0.3.5
+    * @real-life/toolkit bumped to 0.4.3
+    * @real-life/wot-connector bumped to 0.2.6
+
 ## [0.5.3](https://github.com/real-life-org/real-life-stack/compare/app-v0.5.2...app-v0.5.3) (2026-11-22)
 
 

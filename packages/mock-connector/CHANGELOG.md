@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.2.6](https://github.com/real-life-org/real-life-stack/compare/mock-connector-v0.2.5...mock-connector-v0.2.6) (2026-12-14)
+
+
+### Bug Fixes
+
+* order related items newest first before limit/offset; reactions follow one rule ([#666](https://github.com/real-life-org/real-life-stack/issues/666)) ([755975c](https://github.com/real-life-org/real-life-stack/commit/755975c38110dc0fb8062d33ce9df1bd90aae8da))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * @real-life/data-interface bumped to 0.4.2
+
 ## [0.2.5](https://github.com/real-life-org/real-life-stack/compare/mock-connector-v0.2.4...mock-connector-v0.2.5) (2026-11-22)
 
 
