@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.3.4](https://github.com/real-life-org/real-life-stack/compare/local-connector-v0.3.3...local-connector-v0.3.4) (2026-12-14)
+
+
+### Bug Fixes
+
+* order related items newest first before limit/offset; reactions follow one rule ([#666](https://github.com/real-life-org/real-life-stack/issues/666)) ([755975c](https://github.com/real-life-org/real-life-stack/commit/755975c38110dc0fb8062d33ce9df1bd90aae8da))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * @real-life/data-interface bumped to 0.4.2
+
 ## [0.3.3](https://github.com/real-life-org/real-life-stack/compare/local-connector-v0.3.2...local-connector-v0.3.3) (2026-11-22)
 
 

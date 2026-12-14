@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.4.2](https://github.com/real-life-org/real-life-stack/compare/data-interface-v0.4.1...data-interface-v0.4.2) (2026-12-14)
+
+
+### Features
+
+* **json-connector:** read-only connector for JSON documents over HTTP ([#664](https://github.com/real-life-org/real-life-stack/issues/664)) ([f687019](https://github.com/real-life-org/real-life-stack/commit/f687019f7b21674020a73017e933d16542c7cbfd))
+
+
+### Bug Fixes
+
+* observable current stays stable between changes ([#670](https://github.com/real-life-org/real-life-stack/issues/670)) ([c34c2d0](https://github.com/real-life-org/real-life-stack/commit/c34c2d0b920d077dac47e490391f6d88b1560af6))
+* order related items newest first before limit/offset; reactions follow one rule ([#666](https://github.com/real-life-org/real-life-stack/issues/666)) ([755975c](https://github.com/real-life-org/real-life-stack/commit/755975c38110dc0fb8062d33ce9df1bd90aae8da))
+
 ## [0.4.1](https://github.com/real-life-org/real-life-stack/compare/data-interface-v0.4.0...data-interface-v0.4.1) (2026-11-07)
 
 

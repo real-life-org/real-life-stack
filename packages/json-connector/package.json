@@ -1,6 +1,6 @@
 {
   "name": "@real-life/json-connector",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Read-only connector for JSON documents over HTTP: items and users in the rls-items/1 format, reloaded on demand or on an interval.",
   "repository": {
     "type": "git",

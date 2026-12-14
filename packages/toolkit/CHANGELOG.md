@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.4.3](https://github.com/real-life-org/real-life-stack/compare/toolkit-v0.4.2...toolkit-v0.4.3) (2026-12-14)
+
+
+### Bug Fixes
+
+* observable current stays stable between changes ([#670](https://github.com/real-life-org/real-life-stack/issues/670)) ([c34c2d0](https://github.com/real-life-org/real-life-stack/commit/c34c2d0b920d077dac47e490391f6d88b1560af6))
+* order related items newest first before limit/offset; reactions follow one rule ([#666](https://github.com/real-life-org/real-life-stack/issues/666)) ([755975c](https://github.com/real-life-org/real-life-stack/commit/755975c38110dc0fb8062d33ce9df1bd90aae8da))
+* **toolkit:** calendar and kanban offer no writes without the capability ([#663](https://github.com/real-life-org/real-life-stack/issues/663)) ([c6b1cce](https://github.com/real-life-org/real-life-stack/commit/c6b1cce804f2eb05c93e218e59e97507e9ddab48))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * @real-life/data-interface bumped to 0.4.2
+  * devDependencies
+    * @real-life/mock-connector bumped to 0.2.6
+
 ## [0.4.2](https://github.com/real-life-org/real-life-stack/compare/toolkit-v0.4.1...toolkit-v0.4.2) (2026-11-22)
 
 
