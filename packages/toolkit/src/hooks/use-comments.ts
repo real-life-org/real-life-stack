@@ -149,19 +149,25 @@ export function useComments(itemId: string): UseCommentsResult {
 
     async function resolve() {
       const resolved = new Map<string, { name: string; avatar?: string }>()
+      const notFound = new Set<string>()
       for (const userId of userIds) {
         try {
           const user = await authConnector.getUser(userId)
-          if (user && !cancelled) {
-            resolved.set(userId, { name: user.displayName ?? user.id, avatar: user.avatarUrl })
-          }
+          if (user) resolved.set(userId, { name: user.displayName ?? user.id, avatar: user.avatarUrl })
+          else notFound.add(userId)
         } catch {
           // Fallback to userId
         }
       }
       if (!cancelled) {
         // Scheitert eine Nachfrage beim Neuabruf, bleibt ihr bekannter Name.
-        setBoundAuthors(anfrage, (bisher) => new Map([...(bisher ?? []), ...resolved]))
+        // Ein gelungenes `null` ist eine neue Auskunft: Name und Avatar fallen,
+        // es steht die Id.
+        setBoundAuthors(anfrage, (bisher) => {
+          const next = new Map([...(bisher ?? []), ...resolved])
+          for (const userId of notFound) next.delete(userId)
+          return next
+        })
       }
     }
 
@@ -266,10 +272,11 @@ export function useReplies(itemId: string, commentId: string): UseRepliesResult 
           .sort((a: Item, b: Item) => compareNewestFirst(b, a))
 
         // Resolve authors
-        const resolved: CommentWithAuthor[] = await Promise.all(
+        const resolved = await Promise.all(
           replyItems.map(async (item: Item) => {
             let authorName = item.createdBy
             let authorAvatar: string | undefined
+            let lookupFailed = false
 
             if (hasUserLookup(connector)) {
               try {
@@ -280,14 +287,20 @@ export function useReplies(itemId: string, commentId: string): UseRepliesResult 
                 }
               } catch {
                 // Fallback
+                lookupFailed = true
               }
             }
 
-            return { item, authorName, authorAvatar, replyCount: 0 }
+            return { reply: { item, authorName, authorAvatar, replyCount: 0 } as CommentWithAuthor, lookupFailed }
           })
         )
 
-        if (!cancelled) setGeladen(anfrage, resolved)
+        // Scheitert eine Namensabfrage, bleibt der bekannte Name dieses
+        // Autors; ein gelungenes `null` ersetzt ihn durch die Id.
+        if (!cancelled) setGeladen(anfrage, (bisher) => resolved.map(({ reply, lookupFailed }) => {
+          const known = lookupFailed ? bisher?.find((r) => r.item.createdBy === reply.item.createdBy) : undefined
+          return known ? { ...reply, authorName: known.authorName, authorAvatar: known.authorAvatar } : reply
+        }))
       } catch {
         // Ein gescheiterter Neuabruf derselben Anfrage behaelt den guten Stand;
         // nur ein gescheiterter erster Abruf endet leer.

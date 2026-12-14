@@ -451,10 +451,11 @@ export function useReactionUsers(itemId: string, emojiFilter?: string): UseReact
           : reactions
 
         // Resolve user info
-        const resolvedUsers: Array<{ user: ReactionUser; item: Item }> = await Promise.all(
+        const resolvedUsers = await Promise.all(
           filtered.map(async (r) => {
             let displayName = r.createdBy
             let avatarUrl: string | undefined
+            let lookupFailed = false
 
             if (hasUserLookup(connector)) {
               try {
@@ -465,10 +466,11 @@ export function useReactionUsers(itemId: string, emojiFilter?: string): UseReact
                 }
               } catch {
                 // Fallback to createdBy ID
+                lookupFailed = true
               }
             }
 
-            return {
+            const entry: Entry = {
               item: r,
               user: {
                 id: r.createdBy,
@@ -477,10 +479,16 @@ export function useReactionUsers(itemId: string, emojiFilter?: string): UseReact
                 emoji: (r.data as { emoji?: string }).emoji ?? "",
               },
             }
+            return { entry, lookupFailed }
           })
         )
 
-        if (!cancelled) setGeladen(anfrage, resolvedUsers)
+        // Scheitert eine Namensabfrage, bleibt der bekannte Name dieser
+        // Person; ein gelungenes `null` ersetzt ihn durch die Id.
+        if (!cancelled) setGeladen(anfrage, (bisher) => resolvedUsers.map(({ entry, lookupFailed }) => {
+          const known = lookupFailed ? bisher?.find((e) => e.user.id === entry.user.id) : undefined
+          return known ? { ...entry, user: { ...entry.user, displayName: known.user.displayName, avatarUrl: known.user.avatarUrl } } : entry
+        }))
       } catch {
         // Ein gescheiterter Neuabruf derselben Anfrage behaelt den guten Stand;
         // nur ein gescheiterter erster Abruf endet leer.

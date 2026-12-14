@@ -374,7 +374,15 @@ describe("Gescheiterter Neuabruf derselben Anfrage behaelt den guten Stand", () 
     expect(letzter()).toMatchObject({ loading: false, n: 1 })
   })
 
-  it("useComments: <Activity> aus und ein, die Namensabfrage scheitert: der Autorenname bleibt", async () => {
+  /**
+   * Ein Fehler ist keine Auskunft: Der bekannte Name bleibt. Ein ERFOLGREICHES
+   * `null` ist eine neue Auskunft (der Nutzer ist nicht mehr auffindbar): Name
+   * und Avatar fallen, es steht die Autoren-Id (#678).
+   */
+  it.each([
+    ["scheitert", "fehler", { name: "Ich", avatar: "ich.png" }],
+    ["liefert null", "null", { name: "u1", avatar: undefined }],
+  ] as const)("useComments: <Activity> aus und ein, die Namensabfrage %s", async (_name, zweite, erwartet) => {
     let lookups = 0
     const data = {
       ...ohneBeziehungen(),
@@ -382,28 +390,96 @@ describe("Gescheiterter Neuabruf derselben Anfrage behaelt den guten Stand", () 
       observeRelatedItems: () => createObservable<Item[]>([{ ...KOMMENTAR, createdBy: "u1" } as Item]),
       getUser: async (id: string) => {
         lookups += 1
-        if (lookups > 1) throw new Error("Lookup down")
-        return { id, displayName: "Ich" }
+        if (lookups > 1) {
+          if (zweite === "fehler") throw new Error("Lookup down")
+          return null
+        }
+        return { id, displayName: "Ich", avatarUrl: "ich.png" }
       },
     }
-    const namen: string[] = []
+    const autoren: Array<{ name: string; avatar?: string }> = []
     function Autor() {
       const r = useComments("a")
-      const name = r.data[0]?.authorName ?? "-"
-      useLayoutEffect(() => { namen.push(name) })
+      const eintrag = { name: r.data[0]?.authorName ?? "-", avatar: r.data[0]?.authorAvatar }
+      useLayoutEffect(() => { autoren.push(eintrag) })
       return null
     }
     const mit = (mode: "visible" | "hidden") => <Activity mode={mode}><Autor /></Activity>
     await zeige(data, mit("visible"))
     await ruhe()
-    expect(namen.at(-1)).toBe("Ich")
+    expect(autoren.at(-1)).toEqual({ name: "Ich", avatar: "ich.png" })
     await zeige(data, mit("hidden"))
     await ruhe()
-    namen.length = 0
+    autoren.length = 0
     await zeige(data, mit("visible"))
     await ruhe()
     expect(lookups).toBeGreaterThan(1)
-    expect(namen.every((n) => n === "Ich")).toBe(true)
+    expect(autoren.at(-1)).toEqual(erwartet)
+    if (zweite === "fehler") expect(autoren.every((a) => a.name === "Ich" && a.avatar === "ich.png")).toBe(true)
+  })
+
+  /**
+   * Dieselbe Regel fuer Antworten und Reagierende: Ein ERFOLGREICHER Neuabruf
+   * ersetzt den alten Stand, auch durch leer; bei den Namen ersetzt ein
+   * erfolgreiches `null` den Namen durch die Id, ein Fehler laesst ihn stehen.
+   */
+  function zweiterAbruf(liste: "gleich" | "leer", nutzer: "gleich" | "null" | "fehler") {
+    let listen = 0
+    let nachschlagen = 0
+    const data = {
+      ...ohneBeziehungen(),
+      getRelatedItems: async (_id: string, predicate: string) => {
+        listen += 1
+        if (listen > 1 && liste === "leer") return []
+        return predicate === "commentOn" ? [{ ...KOMMENTAR, createdBy: "u1", data: { content: "x", replyTo: "c0" } } as Item] : [REAKTION]
+      },
+      observeRelatedItems: () => createObservable<Item[]>([]),
+      getUser: async (id: string) => {
+        nachschlagen += 1
+        if (nachschlagen > 1 && nutzer === "fehler") throw new Error("Lookup down")
+        if (nachschlagen > 1 && nutzer === "null") return null
+        return { id, displayName: "Ich", avatarUrl: "ich.png" }
+      },
+    }
+    return { data, abrufe: () => listen }
+  }
+  type NamenStand = { loading: boolean; namen: string }
+  const namensProbe = (lese: () => { loading: boolean; namen: string[] }) => function NamensProbe({ ziel }: { ziel: NamenStand[] }) {
+    const r = lese()
+    const eintrag = { loading: r.loading, namen: r.namen.join(",") }
+    useLayoutEffect(() => { ziel.push(eintrag) })
+    return null
+  }
+  const AntwortNamen = namensProbe(() => {
+    const r = useReplies("a", "c0")
+    return { loading: r.isLoading, namen: r.data.map((x) => `${x.authorName}/${x.authorAvatar ?? "-"}`) }
+  })
+  const ReagierendeNamen = namensProbe(() => {
+    const r = useReactionUsers("a")
+    return { loading: r.isLoading, namen: r.data.map((x) => `${x.displayName}/${x.avatarUrl ?? "-"}`) }
+  })
+
+  describe.each([["useReplies", AntwortNamen], ["useReactionUsers", ReagierendeNamen]] as const)("%s: der Neuabruf gelingt", (_name, Probe) => {
+    it.each([
+      ["leere Liste: der Eintrag faellt", "leer", "gleich", ""],
+      ["Namensabfrage scheitert: der bekannte Name bleibt", "gleich", "fehler", "Ich/ich.png"],
+      ["Namensabfrage liefert null: die Id ersetzt Name und Avatar", "gleich", "null", "u1/-"],
+    ] as const)("%s", async (_fall, liste, nutzer, erwartet) => {
+      const w = zweiterAbruf(liste, nutzer)
+      const stand: NamenStand[] = []
+      const mit = (mode: "visible" | "hidden") => <Activity mode={mode}><Probe ziel={stand} /></Activity>
+      await zeige(w.data, mit("visible"))
+      await ruhe()
+      expect(stand.at(-1)).toEqual({ loading: false, namen: "Ich/ich.png" })
+      await zeige(w.data, mit("hidden"))
+      await ruhe()
+      stand.length = 0
+      await zeige(w.data, mit("visible"))
+      await ruhe()
+      expect(w.abrufe()).toBeGreaterThan(1)
+      expect(stand.at(-1)).toEqual({ loading: false, namen: erwartet })
+      if (nutzer === "fehler") expect(stand.every((s) => s.namen === "Ich/ich.png")).toBe(true)
+    })
   })
 })
 
@@ -914,6 +990,24 @@ describe("Stimmen: erstes Lesen, eigene Stimme, Nachpruefung", () => {
     } finally {
       spy?.mockRestore()
     }
+  })
+
+  // Die Gegenprobe: Ein GELUNGENER Neuabruf mit negativem Urteil ist eine
+  // neue Auskunft und ersetzt den alten Stand (#678).
+  it.each([["Urteil ueber die Stimme", "record"], ["Urteil ueber die Aussage", "item"]] as const)("<Activity> aus und ein, der Neuabruf gelingt negativ (%s): nichts zaehlt mehr", async (_name, was) => {
+    const w = await welt(() => [stimme("v-timo", "u2")])
+    stand = []
+    const mit = (mode: "visible" | "hidden") => <Activity mode={mode}><StimmProbe /></Activity>
+    await zeige(w.mock, mit("visible"))
+    await eingeschwungen()
+    expect(stand.at(-1)).toEqual({ loading: false, total: 1, eigeneOffen: false })
+    await zeige(w.mock, mit("hidden"))
+    await eingeschwungen()
+    Object.assign(w.mock, was === "record" ? { verifyRecordClaim: async () => "invalid" } : { verifyItemClaim: async () => "invalid" })
+    stand = []
+    await zeige(w.mock, mit("visible"))
+    await eingeschwungen()
+    expect(stand.at(-1)).toMatchObject({ total: 0 })
   })
 
   // Jede Bedingung des ersten Lesens endet auch ohne die jeweilige Faehigkeit
