@@ -60,9 +60,15 @@ export interface ReactionFailure {
   /** The emoji the attempt was for. */
   emoji: string
   /**
-   * Reading failed before anything was changed (the current reactions or the
-   * user). A read that fails AFTER a delete is not reported here but as
-   * `stoppedBy: "read"`, with `deleted` saying what is already gone.
+   * A read failed before anything was written, so nothing was changed. Two
+   * cases, told apart by `stoppedBy`:
+   * - reading the current reactions or the user failed (`stoppedBy: null`);
+   *   nothing is known about own items, so `skippedDeletes` is empty;
+   * - the identity check before the first write threw (`stoppedBy: "read"`);
+   *   `skippedDeletes` lists the own items that were due.
+   * `writeFailed` is false here: nothing was attempted. A read that fails
+   * AFTER a write is not reported here but as `stoppedBy: "read"` with
+   * `readFailed: false`.
    */
   readFailed: boolean
   /** Own reaction items this attempt deleted before it ended (ids). Empty: nothing was deleted. */
@@ -74,9 +80,10 @@ export interface ReactionFailure {
   /** Writing the new reaction failed, or was skipped because the attempt stopped or a delete failed. */
   writeFailed: boolean
   /**
-   * Why the attempt stopped part-way, after something was already changed:
-   * another user signed in before the next write (`"identity"`), or a read
-   * failed (`"read"`). `null` when it did not stop part-way.
+   * Why the check right before a write stopped the attempt: another user was
+   * signed in (`"identity"`), or the check itself threw (`"read"`). `null`
+   * when no such check stopped it. A stop for `"identity"` before any write
+   * is no error at all (`error` stays `null`): nothing happened.
    */
   stoppedBy: "identity" | "read" | null
   /** The underlying errors, in the order they happened. */
@@ -260,8 +267,11 @@ export function useReactions(itemId: string): UseReactionsResult {
       // Vor dem ersten Schreiben wegen fremder Anmeldung aufgehoert: nichts geschah.
       if (!geschrieben() && verlauf.stoppedBy === "identity") return null
       // Lesen scheiterte, bevor etwas geschrieben wurde: nichts geaendert.
-      if (!geschrieben() && (verlauf.lesefehlerVorher || verlauf.stoppedBy === "read")) {
+      if (!geschrieben() && verlauf.lesefehlerVorher) {
         return { emoji, readFailed: true, deleted: [], failedDeletes: [], skippedDeletes: [], writeFailed: false, stoppedBy: null, causes: verlauf.causes }
+      }
+      if (!geschrieben() && verlauf.stoppedBy === "read") {
+        return { emoji, readFailed: true, deleted: [], failedDeletes: [], skippedDeletes: verlauf.skippedDeletes, writeFailed: false, stoppedBy: "read", causes: verlauf.causes }
       }
       return {
         emoji,
@@ -472,7 +482,9 @@ export function useReactionUsers(itemId: string, emojiFilter?: string): UseReact
 
         if (!cancelled) setGeladen(anfrage, resolvedUsers)
       } catch {
-        if (!cancelled) setGeladen(anfrage, NO_ENTRIES)
+        // Ein gescheiterter Neuabruf derselben Anfrage behaelt den guten Stand;
+        // nur ein gescheiterter erster Abruf endet leer.
+        if (!cancelled) setGeladen(anfrage, (bisher) => bisher ?? NO_ENTRIES)
       }
     }
 

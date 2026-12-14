@@ -106,22 +106,24 @@ function useRecordVerification(anfrage: object, records: RelationRecord[], recor
     let cancelled = false
     const geladen = !recordsLoading
     ;(async () => {
-      const entries: Array<readonly [string, ClaimVerdict]> = []
+      const entries: Array<readonly [string, ClaimVerdict | null]> = []
       for (const record of records) {
         const key = verdictKey(record)
         if (key === null) continue
-        let verdict: ClaimVerdict
+        let verdict: ClaimVerdict | null
         try {
           verdict = await (connector as DataInterface & { verifyRecordClaim(r: RelationRecord): Promise<ClaimVerdict> }).verifyRecordClaim(record)
         } catch {
-          // A rejecting verifier is an invalid record, never an unhandled gap.
-          verdict = "invalid"
+          // Ein abgelehnter Pruefer: Gab es fuer genau diesen Inhalt schon ein
+          // Urteil dieser Anfrage, bleibt es (Neuabruf); sonst ist der
+          // Datensatz invalid, nie eine unbehandelte Luecke.
+          verdict = null
         }
         entries.push([key, verdict])
       }
       if (!cancelled) {
         startTransition(() => setStand(anfrage, (prev) => ({
-          verdicts: new Map(entries),
+          verdicts: new Map(entries.map(([key, verdict]) => [key, verdict ?? prev?.verdicts.get(key) ?? "invalid"] as const)),
           // Nur die Pruefung eines GELADENEN Stands beendet das erste Lesen.
           erstesLesenDurch: (prev?.erstesLesenDurch ?? false) || geladen,
         })))
@@ -184,12 +186,16 @@ function useWording(anfrage: object, statementId: string): { statement: Item | n
       // Ein Fehler ist eine abgeschlossene Berechnung ohne verwendbaren Hash:
       // Das Laden endet, es zaehlt nichts, Stimmabgabe ist nicht moeglich.
       let hash: string | null
+      let gescheitert = false
       try {
         hash = await itemContentHash(statement)
       } catch {
         hash = null
+        gescheitert = true
       }
-      if (!cancelled) startTransition(() => setStand(anfrage, { key: contentKey, hash }))
+      // Ein gescheiterter Neuabruf behaelt einen schon berechneten Hash
+      // desselben Inhalts; nur ein gescheiterter erster endet ohne Hash.
+      if (!cancelled) startTransition(() => setStand(anfrage, (bisher) => (gescheitert && bisher?.key === contentKey && bisher.hash !== null ? bisher : { key: contentKey, hash })))
     })()
     return () => { cancelled = true }
   }, [anfrage, statement, contentKey, setStand])
@@ -306,7 +312,9 @@ export function useVotes(statementId: string): UseVotesResult {
   // Stimme aendert daran nichts.
   // Erstes Lesen: Stimmen geladen und geprueft UND der zaehlende Wortlaut
   // (Aussage, Urteil, Hash) bekannt.
-  const isLoading = !firstReadDone || wordingPending
+  // Ohne Stimmen-Lesen (keine Quelle) gibt es nichts zu laden — sofort
+  // geladen, keine Stimmen, keine Stimmabgabe, unabhaengig von der Aussage.
+  const isLoading = recordsObservable !== null && (!firstReadDone || wordingPending)
   const myVotePending = useMemo(
     () => isLoading || (currentUserId !== undefined && records.some((record) => record.from === `global:${currentUserId}` && unverified(record))),
     [isLoading, currentUserId, records, unverified],

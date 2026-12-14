@@ -160,7 +160,8 @@ export function useComments(itemId: string): UseCommentsResult {
         }
       }
       if (!cancelled) {
-        setBoundAuthors(anfrage, resolved)
+        // Scheitert eine Nachfrage beim Neuabruf, bleibt ihr bekannter Name.
+        setBoundAuthors(anfrage, (bisher) => new Map([...(bisher ?? []), ...resolved]))
       }
     }
 
@@ -288,7 +289,9 @@ export function useReplies(itemId: string, commentId: string): UseRepliesResult 
 
         if (!cancelled) setGeladen(anfrage, resolved)
       } catch {
-        if (!cancelled) setGeladen(anfrage, NO_REPLIES)
+        // Ein gescheiterter Neuabruf derselben Anfrage behaelt den guten Stand;
+        // nur ein gescheiterter erster Abruf endet leer.
+        if (!cancelled) setGeladen(anfrage, (bisher) => bisher ?? NO_REPLIES)
       }
     }
 
