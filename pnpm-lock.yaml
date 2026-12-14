@@ -328,14 +328,14 @@ importers:
   examples/first-app:
     dependencies:
       '@real-life/data-interface':
-        specifier: ^0.4.1
-        version: 0.4.1
+        specifier: ^0.4.2
+        version: 0.4.2
       '@real-life/mock-connector':
-        specifier: ^0.2.4
-        version: 0.2.4
+        specifier: ^0.2.6
+        version: 0.2.6
       '@real-life/toolkit':
-        specifier: ^0.4.1
-        version: 0.4.1(@tiptap/core@3.31.3(@tiptap/pm@3.31.3))(@types/react-dom@19.2.3(@types/react@19.2.7))(@types/react@19.2.7)(leaflet@1.9.4)(maplibre-gl@5.24.0)(react-dom@19.2.3(react@19.2.3))(react-router-dom@7.12.0(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(react@19.2.3)
+        specifier: ^0.4.3
+        version: 0.4.3(@tiptap/core@3.31.3(@tiptap/pm@3.31.3))(@types/react-dom@19.2.3(@types/react@19.2.7))(@types/react@19.2.7)(leaflet@1.9.4)(maplibre-gl@5.24.0)(react-dom@19.2.3(react@19.2.3))(react-router-dom@7.12.0(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(react@19.2.3)
       maplibre-gl:
         specifier: ^5.24.0
         version: 5.24.0
@@ -2689,8 +2689,8 @@ packages:
       react: ^18.0.0
       react-dom: ^18.0.0
 
-  '@real-life/data-interface@0.4.1':
-    resolution: {integrity: sha512-iLM/GHzLMiwNCl0WCo1HtEcmeTCczUaYYEUnPrfv5Fa2/IMVzJdDEIt93Vaa7tIaPyIsgroAMbjH3RPSLCshmw==}
+  '@real-life/data-interface@0.4.2':
+    resolution: {integrity: sha512-pouTqNcn6c4mny3396kS30+wq0LTDd4pKrQV4cdviQ36ZIU3RaZXpZWM+AT9u9/fTgjToWiSIMURAapsfHyZTw==}
 
   '@real-life/docs-kit@0.1.0':
     resolution: {integrity: sha512-cK7ciXMj6zE+H5Az0HUFVeWP5VkkdlLp9C4xPN/ldBUWQenNY0A6xljOkQmWDf1NVowaZWzoAc7WEthUCG4/jA==}
@@ -2699,11 +2699,11 @@ packages:
       '@astrojs/starlight': ^0.42
       astro: ^7
 
-  '@real-life/mock-connector@0.2.4':
-    resolution: {integrity: sha512-nkGv/u9E/+Vf5lxjZhgnLIlAaSKvNEXGDvFwEbZd8hXX6CBOdoZVFIqtc7sohxOmZZ8yjjVgJNGX9ttHPwXAjQ==}
+  '@real-life/mock-connector@0.2.6':
+    resolution: {integrity: sha512-Zvq8twLCaPIJTjOuv8nCG4X+foyLQOA+59EH5ozepdCRYc1GrNevJAS9Ql9o0PPzuNXUQTjdfUQx6nj52V5XXA==}
 
-  '@real-life/toolkit@0.4.1':
-    resolution: {integrity: sha512-GgMjvVere2MlMaCFFAunowkpbhqVUT+zGFa9jSOrsL3w/KqAeWrqpb2NGfEGdJk/+tjtrskdMt5b6MM6QwjhnA==}
+  '@real-life/toolkit@0.4.3':
+    resolution: {integrity: sha512-m9tN3d3ASwbXEe1JYghEprg7ayzWWNgWf9Xq4lTHyz87PVR9h3yf8Y2mnA/4z7HmZHASGzqk4vBw7TnkI5BWGQ==}
     peerDependencies:
       leaflet: ^1.9.0
       maplibre-gl: ^5.0.0
@@ -4380,6 +4380,7 @@ packages:
   glob@13.0.6:
     resolution: {integrity: sha512-Wjlyrolmm8uDpm/ogGyXZXb1Z+Ca2B8NbJwqBVg0axK9GbBeoS7yGV6vjXnYdGm6X53iehEuxxbyiKp8QmN4Vw==}
     engines: {node: 18 || 20 || >=22}
+    deprecated: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
 
   graceful-fs@4.2.11:
     resolution: {integrity: sha512-RbJ5/jmFcNNCcDV5o9eTnBLJ/HszWV0P73bc+Ff4nS/rJj+YaS6IGyiOL0VoBYX+l1Wrl3k63h/KrH+nhJ0XvQ==}
@@ -8333,18 +8334,18 @@ snapshots:
       react: 19.2.3
       react-dom: 19.2.3(react@19.2.3)
 
-  '@real-life/data-interface@0.4.1': {}
+  '@real-life/data-interface@0.4.2': {}
 
   '@real-life/docs-kit@0.1.0(@astrojs/starlight@0.42.1(astro@7.2.10(@emnapi/core@2.0.0-beta.2)(@emnapi/runtime@2.0.0-beta.2)(@types/node@24.13.6)(idb-keyval@6.2.2)(jiti@2.6.1)(tsx@4.21.0)(yaml@2.9.1))(typescript@5.7.3))(astro@7.2.10(@emnapi/core@2.0.0-beta.2)(@emnapi/runtime@2.0.0-beta.2)(@types/node@24.13.6)(idb-keyval@6.2.2)(jiti@2.6.1)(tsx@4.21.0)(yaml@2.9.1))':
     dependencies:
       '@astrojs/starlight': 0.42.1(astro@7.2.10(@emnapi/core@2.0.0-beta.2)(@emnapi/runtime@2.0.0-beta.2)(@types/node@24.13.6)(idb-keyval@6.2.2)(jiti@2.6.1)(tsx@4.21.0)(yaml@2.9.1))(typescript@5.7.3)
       astro: 7.2.10(@emnapi/core@2.0.0-beta.2)(@emnapi/runtime@2.0.0-beta.2)(@types/node@24.13.6)(idb-keyval@6.2.2)(jiti@2.6.1)(tsx@4.21.0)(yaml@2.9.1)
 
-  '@real-life/mock-connector@0.2.4':
+  '@real-life/mock-connector@0.2.6':
     dependencies:
-      '@real-life/data-interface': 0.4.1
+      '@real-life/data-interface': 0.4.2
 
-  '@real-life/toolkit@0.4.1(@tiptap/core@3.31.3(@tiptap/pm@3.31.3))(@types/react-dom@19.2.3(@types/react@19.2.7))(@types/react@19.2.7)(leaflet@1.9.4)(maplibre-gl@5.24.0)(react-dom@19.2.3(react@19.2.3))(react-router-dom@7.12.0(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(react@19.2.3)':
+  '@real-life/toolkit@0.4.3(@tiptap/core@3.31.3(@tiptap/pm@3.31.3))(@types/react-dom@19.2.3(@types/react@19.2.7))(@types/react@19.2.7)(leaflet@1.9.4)(maplibre-gl@5.24.0)(react-dom@19.2.3(react@19.2.3))(react-router-dom@7.12.0(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(react@19.2.3)':
     dependencies:
       '@radix-ui/colors': 3.0.0
       '@radix-ui/react-avatar': 1.1.11(@types/react-dom@19.2.3(@types/react@19.2.7))(@types/react@19.2.7)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
@@ -8355,7 +8356,7 @@ snapshots:
       '@radix-ui/react-slot': 1.2.4(@types/react@19.2.7)(react@19.2.3)
       '@radix-ui/react-tabs': 1.1.13(@types/react-dom@19.2.3(@types/react@19.2.7))(@types/react@19.2.7)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
       '@radix-ui/react-tooltip': 1.2.8(@types/react-dom@19.2.3(@types/react@19.2.7))(@types/react@19.2.7)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
-      '@real-life/data-interface': 0.4.1
+      '@real-life/data-interface': 0.4.2
       '@tanstack/react-virtual': 3.14.6(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
       '@tiptap/extension-image': 3.31.3(@tiptap/core@3.31.3(@tiptap/pm@3.31.3))
       '@tiptap/extension-list': 3.31.3(@tiptap/core@3.31.3(@tiptap/pm@3.31.3))(@tiptap/pm@3.31.3)
