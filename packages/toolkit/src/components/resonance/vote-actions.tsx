@@ -30,7 +30,7 @@ const SEGMENT: Record<VoteValue, string> = {
   red: "bg-red-600",
 }
 
-const PILL = "inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-[13px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+const PILL = "inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-[13px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:cursor-default disabled:opacity-60"
 const PILL_PRIMARY = "border-primary bg-primary text-primary-foreground hover:bg-primary/90"
 const PILL_ON = "border-emerald-600 bg-emerald-50 text-emerald-700 dark:border-emerald-500 dark:bg-emerald-900/30 dark:text-emerald-300"
 const PILL_IDLE = "border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -38,7 +38,7 @@ const PILL_IDLE = "border-border bg-background text-muted-foreground hover:bg-mu
 export function VoteActions({ item, edge }: { item: Item; edge: EdgeEntry }) {
   const { t } = useI18n()
   const connector = useConnector()
-  const { data: summary, vote, canVote } = useVotes(item.id)
+  const { data: summary, vote, canVote, myVotePending } = useVotes(item.id)
   const { data: voters } = useVoteUsers(item.id, summary.total > 0)
   const groupId = hasItemGroups(connector) ? connector.getItemGroupId(item.id) : null
   const { data: members } = useMembers(groupId ?? null)
@@ -64,6 +64,11 @@ export function VoteActions({ item, edge }: { item: Item; edge: EdgeEntry }) {
                 key={value}
                 type="button"
                 aria-pressed={on}
+                // Solange die eigene Stimme unbekannt ist (erstes Lesen oder
+                // ein ungepruefter eigener Datensatz), stehen die Knoepfe —
+                // nichts springt —, sind aber nicht bedienbar: ein neutral
+                // aussehender Klick zoege sonst eine bestehende Stimme zurueck.
+                disabled={myVotePending}
                 onClick={() => void vote(value)}
                 className={cn(PILL, on ? PILL_ON : neutral && index === 0 ? PILL_PRIMARY : PILL_IDLE)}
               >

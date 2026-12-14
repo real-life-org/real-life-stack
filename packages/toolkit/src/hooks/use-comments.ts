@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo } from "react"
 import type { Item, RelatedItemsOptions } from "@real-life/data-interface"
 import { isWritable, hasRelations, hasUserLookup, isAuthenticatable, deriveContext, compareNewestFirst } from "@real-life/data-interface"
 import { useOptionalConnector, useConnector } from "./connector-context"
 import { useObservableSnapshot } from "./use-observable-snapshot"
+import { useRequestKey, useRequestState } from "./use-request-state"
 import { standingMark, useCanVerifyItems, useItemStandings, type StandingMark } from "./use-item-standing"
 
 const NO_COMMENT_ITEMS: Item[] = []
+const NO_REPLIES: CommentWithAuthor[] = []
+const NO_AUTHORS = new Map<string, { name: string; avatar?: string }>()
 
 /** A comment with resolved author info, for UI rendering. */
 export interface CommentWithAuthor {
@@ -131,7 +134,11 @@ export function useComments(itemId: string): UseCommentsResult {
   }, [allComments, marks])
 
   // Resolve author info asynchronously
-  const [resolvedAuthors, setResolvedAuthors] = useState<Map<string, { name: string; avatar?: string }>>(new Map())
+  // Gebunden an die Anfrage (Connector, Item): Namen aus einem anderen
+  // Connector gelten nie, auch nicht im ersten Commit nach einem Wechsel.
+  const anfrage = useRequestKey(connector, itemId)
+  const [boundAuthors, setBoundAuthors] = useRequestState<Map<string, { name: string; avatar?: string }>>(anfrage)
+  const resolvedAuthors = boundAuthors ?? NO_AUTHORS
 
   useEffect(() => {
     if (!hasUserLookup(connector)) return
@@ -142,24 +149,31 @@ export function useComments(itemId: string): UseCommentsResult {
 
     async function resolve() {
       const resolved = new Map<string, { name: string; avatar?: string }>()
+      const notFound = new Set<string>()
       for (const userId of userIds) {
         try {
           const user = await authConnector.getUser(userId)
-          if (user && !cancelled) {
-            resolved.set(userId, { name: user.displayName ?? user.id, avatar: user.avatarUrl })
-          }
+          if (user) resolved.set(userId, { name: user.displayName ?? user.id, avatar: user.avatarUrl })
+          else notFound.add(userId)
         } catch {
           // Fallback to userId
         }
       }
       if (!cancelled) {
-        setResolvedAuthors(resolved)
+        // Scheitert eine Nachfrage beim Neuabruf, bleibt ihr bekannter Name.
+        // Ein gelungenes `null` ist eine neue Auskunft: Name und Avatar fallen,
+        // es steht die Id.
+        setBoundAuthors(anfrage, (bisher) => {
+          const next = new Map([...(bisher ?? []), ...resolved])
+          for (const userId of notFound) next.delete(userId)
+          return next
+        })
       }
     }
 
     resolve()
     return () => { cancelled = true }
-  }, [connector, allComments])
+  }, [connector, anfrage, allComments, setBoundAuthors])
 
   // Merge resolved authors into comments
   const commentsWithAuthors: CommentWithAuthor[] = useMemo(() => {
@@ -234,14 +248,15 @@ export function useReplies(itemId: string, commentId: string): UseRepliesResult 
   const connector = useConnector()
   const supportsRelations = hasRelations(connector)
 
-  const [replies, setReplies] = useState<CommentWithAuthor[]>([])
-  const [isLoading, setIsLoading] = useState(true)
+  // Die Antwort gehoert zu ihrer Anfrage: Wechselt Item, Kommentar oder
+  // Connector, laedt schon der erste Commit neu und zeigt nichts Altes.
+  const anfrage = useRequestKey(connector, itemId, commentId)
+  const [geladen, setGeladen] = useRequestState<CommentWithAuthor[]>(anfrage)
+  const replies = geladen ?? NO_REPLIES
+  const isLoading = supportsRelations && geladen === undefined
 
   useEffect(() => {
-    if (!hasRelations(connector)) {
-      setIsLoading(false)
-      return
-    }
+    if (!hasRelations(connector)) return
 
     const relConnector = connector
     let cancelled = false
@@ -257,10 +272,11 @@ export function useReplies(itemId: string, commentId: string): UseRepliesResult 
           .sort((a: Item, b: Item) => compareNewestFirst(b, a))
 
         // Resolve authors
-        const resolved: CommentWithAuthor[] = await Promise.all(
+        const resolved = await Promise.all(
           replyItems.map(async (item: Item) => {
             let authorName = item.createdBy
             let authorAvatar: string | undefined
+            let lookupFailed = false
 
             if (hasUserLookup(connector)) {
               try {
@@ -271,25 +287,30 @@ export function useReplies(itemId: string, commentId: string): UseRepliesResult 
                 }
               } catch {
                 // Fallback
+                lookupFailed = true
               }
             }
 
-            return { item, authorName, authorAvatar, replyCount: 0 }
+            return { reply: { item, authorName, authorAvatar, replyCount: 0 } as CommentWithAuthor, lookupFailed }
           })
         )
 
-        if (!cancelled) {
-          setReplies(resolved)
-          setIsLoading(false)
-        }
+        // Scheitert eine Namensabfrage, bleibt der bekannte Name dieses
+        // Autors; ein gelungenes `null` ersetzt ihn durch die Id.
+        if (!cancelled) setGeladen(anfrage, (bisher) => resolved.map(({ reply, lookupFailed }) => {
+          const known = lookupFailed ? bisher?.find((r) => r.item.createdBy === reply.item.createdBy) : undefined
+          return known ? { ...reply, authorName: known.authorName, authorAvatar: known.authorAvatar } : reply
+        }))
       } catch {
-        if (!cancelled) setIsLoading(false)
+        // Ein gescheiterter Neuabruf derselben Anfrage behaelt den guten Stand;
+        // nur ein gescheiterter erster Abruf endet leer.
+        if (!cancelled) setGeladen(anfrage, (bisher) => bisher ?? NO_REPLIES)
       }
     }
 
     load()
     return () => { cancelled = true }
-  }, [connector, supportsRelations, itemId, commentId])
+  }, [connector, anfrage, itemId, commentId, setGeladen])
 
   // Same standing rule as useComments: mark unsigned/altered, hide invalid
   // replies without a claim.

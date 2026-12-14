@@ -56,7 +56,7 @@ const DOT_CLASSES: Record<VoteValue, string> = {
  */
 export function VoteBar({ statementId, className }: VoteBarProps) {
   const { t } = useI18n()
-  const { data: summary, vote, canVote } = useVotes(statementId)
+  const { data: summary, vote, canVote, isLoading, myVotePending } = useVotes(statementId)
   // Votes are transparent: the tooltip names who voted how (resonance.md).
   const { data: voters } = useVoteUsers(statementId, summary.total > 0)
 
@@ -71,16 +71,20 @@ export function VoteBar({ statementId, className }: VoteBarProps) {
 
   const handleVote = useCallback(
     (value: VoteValue) => {
-      if (!canVote) return
+      if (!canVote || myVotePending) return
       void vote(value)
     },
-    [canVote, vote],
+    [canVote, myVotePending, vote],
   )
 
   // Nothing to show only when there are no votes, no own vote AND no known
   // non-participation: „N ohne Stimme" is evaluation information in its own
   // right, also for readers without voting rights (resonance.md → Auswertung).
   if (summary.total === 0 && !canVote && !(summary.noVote && summary.noVote > 0)) return null
+  // Nur beim ersten Lesen keine Zahlen: „0" waere eine Behauptung ueber
+  // Stimmen, die noch nicht da sind (Spec 02, Observable). Waehrend einer
+  // Nachpruefung neuer Stimmen bleiben die bestaetigten Zahlen stehen.
+  if (isLoading) return null
 
   return (
     // Voting is its own interaction — it must never bubble into the card's
@@ -115,7 +119,8 @@ export function VoteBar({ statementId, className }: VoteBarProps) {
             <button
               key={value}
               type="button"
-              disabled={!canVote}
+              // Ohne bekannte eigene Stimme nicht bedienbar (siehe VoteActions).
+              disabled={!canVote || myVotePending}
               className={cn(
                 "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs transition-colors select-none",
                 canVote ? "cursor-pointer" : "cursor-default",

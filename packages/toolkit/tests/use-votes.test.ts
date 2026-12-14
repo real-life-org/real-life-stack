@@ -56,6 +56,19 @@ async function renderHookVerified<T>(render: () => T): Promise<T> {
   return renderHook(render)
 }
 
+/** For cases that WRITE: settle, then wait — bounded — until the hook can
+    vote (`canVote` waits for the statement's verified content hash). A
+    stable `false` is not readiness. */
+async function renderHookReady<T extends { canVote: boolean }>(render: () => T): Promise<T> {
+  let result = await renderHookVerified(render)
+  for (let round = 0; round < 200 && !result.canVote; round++) {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    result = renderHook(render)
+  }
+  if (!result.canVote) throw new Error("useVotes never became ready to vote")
+  return result
+}
+
 function staticObservable<T>(value: T): Observable<T> {
   return { current: value, loaded: true, subscribe: () => () => {} }
 }
@@ -191,6 +204,17 @@ beforeAll(async () => {
       harness.slots[index] = { deps, value: callback }
       return callback
     },
+    // Wie React: abonniert je `subscribe`-Funktion einmal und liest den
+    // Stand ueber `getSnapshot`; neue Renders treiben hier die Schleifen.
+    useSyncExternalStore: <T>(subscribe: (onChange: () => void) => () => void, getSnapshot: () => T) => {
+      const index = harness.hookIndex++
+      const previous = harness.slots[index]
+      if (!previous || !sameDeps(previous.deps, [subscribe])) {
+        previous?.cleanup?.()
+        harness.slots[index] = { deps: [subscribe], cleanup: subscribe(() => {}) }
+      }
+      return getSnapshot()
+    },
     useState: <T>(initial: T) => {
       const index = harness.hookIndex++
       const slot = harness.slots[index] ?? (harness.slots[index] = { value: typeof initial === "function" ? (initial as () => T)() : initial })
@@ -212,6 +236,14 @@ beforeAll(async () => {
       const cleanup = effect()
       harness.slots[index] = { deps, ...(typeof cleanup === "function" ? { cleanup } : {}) }
     },
+    useLayoutEffect: (effect: () => void | (() => void), deps: readonly unknown[]) => {
+      const index = harness.hookIndex++
+      const previous = harness.slots[index]
+      if (previous && sameDeps(previous.deps, deps)) return
+      previous?.cleanup?.()
+      const cleanup = effect()
+      harness.slots[index] = { deps, ...(typeof cleanup === "function" ? { cleanup } : {}) }
+    },
   }))
   vi.doMock("../src/hooks/connector-context", () => ({
     useConnector: () => harness.connector,
@@ -226,7 +258,7 @@ describe("useVotes — write contract (auth-bound record facade)", () => {
   it("casts a vote through createRelationRecord with the canonical author-bound input — never a caller-supplied createdBy", async () => {
     const { connector: c, writes } = connector([])
     harness.connector = c
-    const result = await renderHookVerified(() => hooks.useVotes(STATEMENT))
+    const result = await renderHookReady(() => hooks.useVotes(STATEMENT))
     await result.vote("green")
 
     expect(writes.created).toEqual([{
@@ -244,7 +276,7 @@ describe("useVotes — write contract (auth-bound record facade)", () => {
     const mine = voteRecord("rel-mine", ME, "green")
     const { connector: c, writes } = connector([mine])
     harness.connector = c
-    const result = await renderHookVerified(() => hooks.useVotes(STATEMENT))
+    const result = await renderHookReady(() => hooks.useVotes(STATEMENT))
     await result.vote("red")
 
     expect(writes.updated).toEqual([{ id: "rel-mine", updates: { fields: { value: "red", contentHash: HASH } } }])
@@ -256,7 +288,7 @@ describe("useVotes — write contract (auth-bound record facade)", () => {
     const mine = voteRecord("rel-mine", ME, "yellow")
     const { connector: c, writes } = connector([mine])
     harness.connector = c
-    const result = await renderHookVerified(() => hooks.useVotes(STATEMENT))
+    const result = await renderHookReady(() => hooks.useVotes(STATEMENT))
     await result.vote("yellow")
 
     expect(writes.deleted).toEqual(["rel-mine"])
@@ -270,7 +302,7 @@ describe("useVotes — write contract (auth-bound record facade)", () => {
     // against the stale rendered myVote and vote again.
     const { connector: c, writes } = connector([])
     harness.connector = c
-    const result = await renderHookVerified(() => hooks.useVotes(STATEMENT))
+    const result = await renderHookReady(() => hooks.useVotes(STATEMENT))
     await result.vote("green")
     await result.vote("green")
 
@@ -284,7 +316,7 @@ describe("useVotes — write contract (auth-bound record facade)", () => {
     const broken = voteRecord("rel-mine", ME, "purple")
     const { connector: c, writes } = connector([broken])
     harness.connector = c
-    const result = await renderHookVerified(() => hooks.useVotes(STATEMENT))
+    const result = await renderHookReady(() => hooks.useVotes(STATEMENT))
     await result.vote("green")
 
     expect(writes.updated).toEqual([{ id: "rel-mine", updates: { fields: { value: "green", contentHash: HASH } } }])
@@ -295,7 +327,7 @@ describe("useVotes — write contract (auth-bound record facade)", () => {
     const broken = voteRecord("rel-mine", ME, "unused", { fields: {} })
     const { connector: c, writes } = connector([broken])
     harness.connector = c
-    const result = await renderHookVerified(() => hooks.useVotes(STATEMENT))
+    const result = await renderHookReady(() => hooks.useVotes(STATEMENT))
     await result.vote("yellow")
 
     expect(writes.updated).toEqual([{ id: "rel-mine", updates: { fields: { value: "yellow", contentHash: HASH } } }])
@@ -398,7 +430,7 @@ describe("useVotes — a vote counts for one wording (resonance.md, vote rule 5)
     const mine = voteRecord("rel-mine", ME, "yellow", { fields: { value: "yellow", contentHash: "sha256:earlier" } })
     const { connector: c, writes } = connector([mine])
     harness.connector = c
-    const result = await renderHookVerified(() => hooks.useVotes(STATEMENT))
+    const result = await renderHookReady(() => hooks.useVotes(STATEMENT))
     await result.vote("yellow")
     expect(writes.updated).toEqual([{ id: "rel-mine", updates: { fields: { value: "yellow", contentHash: HASH } } }])
     expect(writes.deleted).toHaveLength(0)
@@ -410,7 +442,7 @@ describe("useVotes — a vote counts for one wording (resonance.md, vote rule 5)
     // Fresh read misses it (e.g. not yet synced), the create hits it.
     ;(c as unknown as { getRelationRecords: ReturnType<typeof vi.fn> }).getRelationRecords.mockImplementation(async () => [])
     harness.connector = c
-    const result = await renderHookVerified(() => hooks.useVotes(STATEMENT))
+    const result = await renderHookReady(() => hooks.useVotes(STATEMENT))
     await result.vote("green")
     expect(writes.updated).toEqual([{ id: "rel-mine", updates: { fields: { value: "green", contentHash: HASH } } }])
   })
