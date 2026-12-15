@@ -120,7 +120,7 @@ Binding Space Module specs live in [docs/spec/modules/](docs/spec/modules/). The
 | **[Reference App](https://real-life-stack.de/app/)** | Implementation with all modules |
 | **[UI Prototype](https://real-life-stack.de/edge/)** | Experimental UI concepts and components |
 | **[Storybook](https://real-life-stack.de/storybook/)** | Component documentation |
-| **[Web of Trust](https://web-of-trust.de/demo)** | Demo for decentralized identity, verification, attestations, and sync |
+| **[Web of Trust](https://web-of-trust.de/app/)** | The Web of Trust app (version 3, on the Real Life Trust Protocol) |
 
 ---
 
@@ -133,7 +133,9 @@ Binding Space Module specs live in [docs/spec/modules/](docs/spec/modules/). The
 - **Local-first** – Yjs as the default CRDT, Automerge as an alternative CRDT option
 - **Modular architecture** – AppShell pattern for different apps
 
-**[Landing page →](https://web-of-trust.de)** | **[Demo →](https://web-of-trust.de/demo)** | **[GitHub →](https://github.com/real-life-org/web-of-trust)**
+**[Landing page →](https://web-of-trust.de)** | **[App →](https://web-of-trust.de/app/)** | **[GitHub →](https://github.com/real-life-org/web-of-trust)**
+
+The WoT connector runs on the generation-2 packages (`@web_of_trust/core`, `@web_of_trust/adapter-yjs`). The Web of Trust app itself is version 3 on the [Real Life Trust Protocol](https://github.com/real-life-org/trust-protocol); the earlier demo at `web-of-trust.de/demo` is retired.
 
 ---
 
