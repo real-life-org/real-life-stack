@@ -35,6 +35,11 @@ export interface VerificationDialogProps {
   onScanChallenge: (code: string) => Promise<unknown>
   onConfirmVerification: (code: string) => Promise<void>
   onReset: () => void
+  /**
+   * Optional: draws the QR code itself (e.g. an app's own branded style).
+   * Without this prop the dialog keeps its built-in image.
+   */
+  renderQrCode?: (code: string) => import("react").ReactNode
 }
 
 export function VerificationDialog({
@@ -49,6 +54,7 @@ export function VerificationDialog({
   onScanChallenge,
   onConfirmVerification,
   onReset,
+  renderQrCode,
 }: VerificationDialogProps) {
   const { t } = useI18n()
   const [step, setStep] = useState<VerificationStep>("ready")
@@ -292,7 +298,7 @@ export function VerificationDialog({
             ) : qrDataUrl ? (
               <div className="flex flex-col items-center gap-1.5">
                 <div className="rounded-xl border bg-white p-3 shadow-sm">
-                  <img src={qrDataUrl} alt={t("verification.qrCode")} className="w-[220px] h-[220px]" />
+                  {renderQrCode && challenge?.code ? renderQrCode(challenge.code) : <img src={qrDataUrl} alt={t("verification.qrCode")} className="w-[220px] h-[220px]" />}
                 </div>
                 <button
                   type="button"
