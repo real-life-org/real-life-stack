@@ -25,6 +25,7 @@ import type {
   RelationRecordUpdate,
   Source,
 } from "@real-life/data-interface"
+import type { UpdateItemOptions } from "@real-life/data-interface"
 import { applyGroupDataPatch, withEditStamp, stripEditStamp, assertMayMutateAuthoredItem, assertAuthoredTypeUnchanged, authoredUpdateAuthoritative, isFrozen, withoutAuthoredClaim, createObservable, createDefaultRelationStore, createRelationRecordWith, canonicalItem, matchesFilter, findRelatedItems, applyPagination, deriveActivitySummary, itemDisplayTitle, moduleHintsFor, applyNotificationStatePatch, cloneNotificationState } from "@real-life/data-interface"
 import { get, set, del, createStore, update as updateStoredValue } from "idb-keyval"
 
@@ -694,7 +695,10 @@ export class LocalConnector implements FullConnector, GroupScopeCapable, Activit
     return result
   }
 
-  async updateItem(id: string, updates: Partial<Item>): Promise<Item> {
+  /** Promise: `updateItem(..., { mergeData: true })` patches `data` inside the transaction. */
+  readonly itemDataPatch = true as const
+
+  async updateItem(id: string, updates: Partial<Item>, options?: UpdateItemOptions): Promise<Item> {
     const actor = this.requireCurrentUser().id
     // Authoritative ingress binding also on UPDATE: createdBy is immutable
     // through the regular path (spec 08 — trusted requires it on EVERY
@@ -720,6 +724,11 @@ export class LocalConnector implements FullConnector, GroupScopeCapable, Activit
       // haben, eine RAM-Pruefung davor waere ein Rennen (rls#244-Muster).
       assertMayMutateAuthoredItem(current.items[idx], actor, "update")
       assertAuthoredTypeUnchanged(current.items[idx], updates)
+      // `mergeData`: the patch meets the COMMITTED `data`, not a copy the
+      // caller read earlier (same reasoning as updateGroup, rls#244).
+      if (options?.mergeData && updates.data) {
+        updates = { ...updates, data: applyGroupDataPatch(current.items[idx].data, updates.data) }
+      }
       // Content of an authorial item is the author's alone and frozen once
       // someone else bound a reference to it (spec 08) — checked here,
       // against the same atomically read state.

@@ -214,9 +214,26 @@ export interface DataInterface {
  */
 export type CreateItemInput = Omit<Item, "id" | "createdAt" | "updatedAt" | "updatedBy"> & { id?: string }
 
+/**
+ * Options of {@link ItemWriter.updateItem}. Only a connector that declares
+ * {@link ItemDataPatchCapable} honours `mergeData`; every other connector
+ * replaces `data` as before. Check {@link hasItemDataPatch} before relying on it.
+ */
+export interface UpdateItemOptions {
+  /**
+   * Treat `updates.data` as a shallow PATCH over the stored `data` instead of
+   * a replacement: the keys named in the patch change, every other key stays,
+   * `null` removes a key (same contract as `updateGroup`,
+   * {@link applyGroupDataPatch}). The merge runs inside the connector's own
+   * write transaction against the COMMITTED item, so two sessions changing
+   * different keys of one item cannot revert each other.
+   */
+  mergeData?: boolean
+}
+
 export interface ItemWriter {
   createItem(item: CreateItemInput): Promise<Item>
-  updateItem(id: string, updates: Partial<Item>): Promise<Item>
+  updateItem(id: string, updates: Partial<Item>, options?: UpdateItemOptions): Promise<Item>
   deleteItem(id: string): Promise<void>
 }
 
@@ -1097,6 +1114,21 @@ export function hasMirrors(c: DataInterface): c is DataInterface & MirrorCapable
 
 export function hasEventListener(c: DataInterface): c is DataInterface & EventListenerCapable {
   return "onIncomingEvent" in c
+}
+
+/**
+ * Declares that `updateItem(id, updates, { mergeData: true })` merges
+ * `updates.data` into the committed item atomically. Only the explicit
+ * promise `itemDataPatch === true` counts: a connector without it replaces
+ * `data` and ignores the option (same reasoning as {@link GroupScopeCapable}).
+ */
+export interface ItemDataPatchCapable {
+  readonly itemDataPatch: true
+}
+
+export function hasItemDataPatch(c: DataInterface): c is DataInterface & ItemWriter & ItemDataPatchCapable {
+  const candidate = c as DataInterface & Partial<ItemDataPatchCapable>
+  return candidate.itemDataPatch === true && typeof (c as Partial<ItemWriter>).updateItem === "function"
 }
 
 export function hasItemGroups(c: DataInterface): c is DataInterface & ItemGroupCapable {
