@@ -43,6 +43,7 @@ if (isWritable(connector)) {
 | `EventListenerCapable` | `hasEventListener()` | eingehende Connector-Ereignisse abonnieren |
 | `ItemGroupCapable` | `hasItemGroups()` | Item-zu-Group-Zuordnung lesen oder verschieben |
 | `GroupScopeCapable` | `hasGroupScope()` | Items eines bestimmten Space lesen und in ihm anlegen, ohne ihn zu öffnen (`ItemFilter.group`, `createItem(item, { group })`, [02 → Lesen in einem bestimmten Space](02-data-interface.md#lesen-in-einem-bestimmten-space-group)) |
+| `ItemDataPatchCapable` | `hasItemDataPatch()` | `updateItem(id, updates, { mergeData: true })` ändert nur die in `updates.data` genannten Schlüssel (`null` entfernt einen), atomar gegen den gespeicherten Stand. Ohne die Zusage ersetzt `updateItem` `data` ganz und übergeht die Option. Dieselbe Patch-Regel wie `updateGroup` (`applyGroupDataPatch`). |
 | `AuthorizationCapable` | `hasAuthorization()` | per-Resource-Autorisierung (UCAN/RLS) für Create/Edit/Delete |
 | `MirrorCapable` | `hasMirrors()` | Items in weitere Spaces freigeben und Freigaben beobachten/widerrufen ([09-mirror-bridge.md → §Capability-Vertrag](09-mirror-bridge.md)) |
 | `ActivityLogCapable` | `hasActivityLog()` | best-effort Änderungsverlauf eines Space lesen und beobachten |
